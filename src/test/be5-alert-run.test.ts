@@ -1,0 +1,540 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runAlertEvaluation } from "../../supabase/functions/baseline-alerts/alert-run";
+import { buildV1Config } from "../../supabase/functions/baseline-alerts/config";
+import {
+  PHASE1_INDICATORS,
+  PHASE2_INDICATORS,
+  type IndicatorEvaluation,
+  type Phase1Indicator,
+} from "../../supabase/functions/baseline-alerts/domain";
+import { FIXTURE_V1_MINIMUM_VALUES } from "./be5-fixtures";
+import { FakeAlertStore, isoAt } from "./be5-alert-store-fixture";
+
+const EVALUATED_AT = "2026-09-15T00:00:00Z";
+const SERIES_START = "2026-08-01T00:00:00Z";
+const CURRENT_AT = "2026-09-14T00:00:00Z";
+const FEATURE_ID = "feature-whole-area-1";
+
+/**
+ * FIXTURE, NOT APPROVED: stand-in `observed_property.key` values. BE-2 has not
+ * published the real keys, so tests use clearly synthetic placeholders.
+ */
+const PROPERTY_KEYS: Record<Phase1Indicator, string> = {
+  turbidity: "test-property-ndti",
+  chlorophyll: "test-property-ndci",
+  water_extent: "test-property-ndwi",
+};
+
+/**
+ * The fixture series mean is 14 with a sample standard deviation of sqrt(8),
+ * so these readings score about 3.89 and about 2.12 — the High and Moderate
+ * bands under the V1 defaults.
+ */
+const HIGH_VALUE = 25;
+const MODERATE_VALUE = 20;
+const BELOW_MEAN_VALUE = 3;
+
+function request(overrides: Partial<Parameters<typeof runAlertEvaluation>[1]> = {}) {
+  return { regionKey: "vembanad", sourceKey: "sentinel-2-l2a", evaluatedAt: EVALUATED_AT, ...overrides };
+}
+
+/** Seeds the fixture history for every Phase 1 indicator. */
+function seedHistory(store: FakeAlertStore, values: readonly number[] = FIXTURE_V1_MINIMUM_VALUES) {
+  for (const indicator of PHASE1_INDICATORS) {
+    store.addSeries(PROPERTY_KEYS[indicator], FEATURE_ID, values, SERIES_START);
+  }
+}
+
+/** Seeds a current observation for every Phase 1 indicator. */
+function seedCurrent(store: FakeAlertStore, value: number, propertyKeys: Record<Phase1Indicator, string> = PROPERTY_KEYS) {
+  const rows: Record<Phase1Indicator, string> = { ...propertyKeys };
+  for (const indicator of PHASE1_INDICATORS) {
+    store.addObservation({
+      propertyKey: rows[indicator],
+      featureId: FEATURE_ID,
+      phenomenonTime: CURRENT_AT,
+      value,
+    });
+  }
+}
+
+function reasonFor(evaluations: readonly IndicatorEvaluation[], indicator: string) {
+  const evaluation = evaluations.find((entry) => entry.indicator === indicator);
+  if (evaluation === undefined) return null;
+  if (evaluation.evaluated === true) return null;
+  return evaluation.reason;
+}
+
+function run(store: FakeAlertStore, overrides: Parameters<typeof request>[0] = {}) {
+  return runAlertEvaluation(
+    { store, config: buildV1Config(), propertyKeys: PROPERTY_KEYS },
+    request(overrides),
+  );
+}
+
+beforeEach(() => {
+  vi.spyOn(console, "info").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("BE-5 alert run — first evaluation", () => {
+  it("creates exactly one alert per breaching Phase 1 indicator", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await run(store);
+
+    expect(result.status).toBe("success");
+    expect(result.alertsCreated).toBe(3);
+    expect(result.alertsAlreadyPresent).toBe(0);
+    expect(result.alerts.map((alert) => [alert.indicator, alert.severity, alert.ruleId])).toEqual([
+      ["turbidity", "high", "turbidity-v1-high"],
+      ["chlorophyll", "high", "chlorophyll-v1-high"],
+      ["water_extent", "high", "water_extent-v1-high"],
+    ]);
+    expect(store.alertRowCount).toBe(3);
+  });
+
+  it("persists the alert against the proposed V1 columns", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    await run(store);
+
+    const turbidity = store.alerts.find((row) => row.indicator === "turbidity");
+    expect(turbidity).toBeDefined();
+    if (!turbidity) return;
+
+    // Baseline mean 14, sample sd sqrt(8) => z = 11 / sqrt(8) = 3.889.
+    expect(turbidity.rule_id).toBe("turbidity-v1-high");
+    expect(turbidity.feature_id).toBe(FEATURE_ID);
+    expect(turbidity.severity).toBe("high");
+    expect(turbidity.current_value).toBe(HIGH_VALUE);
+    expect(turbidity.baseline_value).toBe(14);
+    expect(turbidity.deviation_score).toBeCloseTo(11 / Math.sqrt(8), 6);
+    expect(turbidity.observed_at).toBe(CURRENT_AT);
+    expect(turbidity.message).toContain("Turbidity");
+    // Every persisted alert references a real observation row.
+    expect(store.observations.has(turbidity.observation_id)).toBe(true);
+  });
+
+  it("syncs the configured rule catalogue, because alert.rule_id is a foreign key", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    await run(store);
+
+    expect(store.ruleUpserts).toHaveLength(1);
+    expect(store.ruleUpserts[0].map((rule) => rule.id)).toEqual([
+      "turbidity-v1-moderate",
+      "turbidity-v1-high",
+      "chlorophyll-v1-moderate",
+      "chlorophyll-v1-high",
+      "water_extent-v1-moderate",
+      "water_extent-v1-high",
+    ]);
+  });
+
+  it("asks for the V1 90-day window ending at the evaluation instant", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await run(store);
+
+    expect(result.windowDays).toBe(90);
+    expect(store.historyQueries).toHaveLength(3);
+    for (const query of store.historyQueries) {
+      expect(query.from).toBe(isoAt(EVALUATED_AT, -90));
+      expect(query.to).toBe(EVALUATED_AT);
+      expect(query.featureId).toBe(FEATURE_ID);
+    }
+  });
+
+  it("excludes the evaluated observation from its own baseline", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await run(store);
+
+    const turbidity = result.indicatorEvaluations.find(
+      (entry) => entry.indicator === "turbidity",
+    );
+    expect(turbidity?.evaluated).toBe(true);
+    if (turbidity?.evaluated !== true) return;
+
+    // Seven rows fall inside the window; the current one is not its own history.
+    expect(turbidity.baseline.sampleCount).toBe(6);
+    expect(turbidity.baseline.baselineValue).toBe(14);
+  });
+});
+
+describe("BE-5 alert run — duplicate prevention", () => {
+  it("creates no second alert when the same evaluation is repeated", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    const first = await run(store);
+    const second = await run(store);
+    const third = await run(store);
+
+    expect(first.alertsCreated).toBe(3);
+    expect(second.alertsCreated).toBe(0);
+    expect(second.alertsAlreadyPresent).toBe(3);
+    expect(third.alertsCreated).toBe(0);
+    // Three evaluations, three alerts: the database enforced the identity.
+    expect(store.alertBatches).toHaveLength(9);
+    expect(store.alertRowCount).toBe(3);
+  });
+});
+
+describe("BE-5 alert run — severity bands", () => {
+  it("raises a Moderate alert when the score breaches only the Moderate threshold", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, MODERATE_VALUE);
+
+    const result = await run(store);
+
+    // z = 6 / sqrt(8) = 2.121: Moderate, and not High.
+    expect(result.alertsCreated).toBe(3);
+    expect(new Set(result.alerts.map((alert) => alert.severity))).toEqual(new Set(["moderate"]));
+    expect(result.alerts[0].ruleId).toBe("turbidity-v1-moderate");
+  });
+
+  it("escalates to a single High alert when the score crosses the High threshold", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await run(store);
+
+    // One alert per observation, not a Moderate and a High.
+    expect(result.alertsCreated).toBe(3);
+    expect(new Set(result.alerts.map((alert) => alert.severity))).toEqual(new Set(["high"]));
+    // The Moderate rules also breached this reading and were outranked.
+    expect(result.skippedRules.map((entry) => [entry.ruleId, entry.reason])).toEqual([
+      ["turbidity-v1-moderate", "outranked_by_higher_severity"],
+      ["chlorophyll-v1-moderate", "outranked_by_higher_severity"],
+      ["water_extent-v1-moderate", "outranked_by_higher_severity"],
+    ]);
+  });
+
+  it("creates no alert when every reading sits on its baseline", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, 14);
+
+    const result = await run(store);
+
+    expect(result.alertsCreated).toBe(0);
+    expect(store.alertRowCount).toBe(0);
+    // The catalogue is still synced even when nothing fires.
+    expect(store.ruleUpserts).toHaveLength(1);
+  });
+});
+
+describe("BE-5 alert run — water extent end to end", () => {
+  it("treats a rise above the baseline as the adverse direction", async () => {
+    const store = new FakeAlertStore();
+    store.addSeries(PROPERTY_KEYS.water_extent, FEATURE_ID, FIXTURE_V1_MINIMUM_VALUES, SERIES_START);
+    store.addObservation({
+      propertyKey: PROPERTY_KEYS.water_extent,
+      featureId: FEATURE_ID,
+      phenomenonTime: CURRENT_AT,
+      value: HIGH_VALUE,
+    });
+
+    const result = await run(store);
+
+    const evaluation = result.indicatorEvaluations.find(
+      (entry) => entry.indicator === "water_extent",
+    );
+    expect(evaluation?.evaluated).toBe(true);
+    if (evaluation?.evaluated !== true) return;
+
+    expect(evaluation.direction).toBe(1);
+    expect(evaluation.deviationScore).toBeGreaterThan(0);
+
+    const alert = result.alerts.find((entry) => entry.indicator === "water_extent");
+    expect(alert?.severity).toBe("high");
+    expect(alert?.featureId).toBe(FEATURE_ID);
+    expect(alert?.message).toContain("Water extent");
+    expect(alert?.message.toLowerCase()).not.toContain("water level");
+  });
+
+  it("creates no water extent alert for a fall of the same magnitude", async () => {
+    const store = new FakeAlertStore();
+    store.addSeries(PROPERTY_KEYS.water_extent, FEATURE_ID, FIXTURE_V1_MINIMUM_VALUES, SERIES_START);
+    store.addObservation({
+      propertyKey: PROPERTY_KEYS.water_extent,
+      featureId: FEATURE_ID,
+      phenomenonTime: CURRENT_AT,
+      value: BELOW_MEAN_VALUE,
+    });
+
+    const result = await run(store);
+
+    const evaluation = result.indicatorEvaluations.find(
+      (entry) => entry.indicator === "water_extent",
+    );
+    expect(evaluation?.evaluated).toBe(true);
+    if (evaluation?.evaluated !== true) return;
+
+    expect(evaluation.deviationScore).toBeLessThan(0);
+    expect(result.alerts).toHaveLength(0);
+  });
+});
+
+describe("BE-5 alert run — unavailable states are not alerts", () => {
+  it("reports insufficient_history and creates no alert", async () => {
+    const store = new FakeAlertStore();
+    // Five valid observations: one short of the V1 minimum of six.
+    seedHistory(store, [10, 12, 14, 16, 18]);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await run(store);
+
+    expect(result.alertsCreated).toBe(0);
+    expect(reasonFor(result.indicatorEvaluations, "turbidity")).toBe("insufficient_history");
+    expect(store.alertRowCount).toBe(0);
+  });
+
+  it("excludes the current observation from a history that is only just sufficient", async () => {
+    const store = new FakeAlertStore();
+    // Six rows in total, but the newest one is the observation being evaluated,
+    // so only five remain as history — one short of the V1 minimum.
+    seedHistory(store, FIXTURE_V1_MINIMUM_VALUES);
+
+    const result = await run(store);
+
+    expect(result.alertsCreated).toBe(0);
+    expect(reasonFor(result.indicatorEvaluations, "turbidity")).toBe("insufficient_history");
+  });
+
+  it("reports zero_variance instead of firing on a divide-by-zero", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store, [14, 14, 14, 14, 14, 14]);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await run(store);
+
+    expect(result.alertsCreated).toBe(0);
+    expect(reasonFor(result.indicatorEvaluations, "turbidity")).toBe("zero_variance");
+    expect(store.alertRowCount).toBe(0);
+  });
+
+  it("reports missing_observation and never substitutes a value", async () => {
+    // No observations at all: a missing measurement must not become a zero.
+    const store = new FakeAlertStore();
+
+    const result = await run(store);
+
+    expect(result.alertsCreated).toBe(0);
+    expect(reasonFor(result.indicatorEvaluations, "turbidity")).toBe("missing_observation");
+    // The run did look, and found nothing rather than inventing a reading.
+    expect(store.latestQueries.length).toBeGreaterThan(0);
+
+    const evaluation = result.indicatorEvaluations.find(
+      (entry) => entry.indicator === "turbidity",
+    );
+    expect(evaluation).not.toHaveProperty("currentValue");
+    expect(evaluation).not.toHaveProperty("deviationScore");
+  });
+
+  it("ignores a stored non-finite measurement rather than evaluating it", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    store.addObservation({
+      propertyKey: PROPERTY_KEYS.turbidity,
+      featureId: FEATURE_ID,
+      phenomenonTime: CURRENT_AT,
+      // Postgres NUMERIC cannot hold this, but a malformed read must not become a reading.
+      value: "not-a-number",
+    });
+
+    const result = await run(store);
+
+    expect(reasonFor(result.indicatorEvaluations, "turbidity")).toBe("missing_observation");
+    expect(result.alertsCreated).toBe(0);
+  });
+});
+
+describe("BE-5 alert run — Phase 2 indicators stay disabled", () => {
+  it("never reads an observation or writes an alert for a Phase 2 indicator", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await run(store);
+
+    const disabled = PHASE2_INDICATORS as readonly string[];
+    for (const alert of result.alerts) {
+      expect(disabled.includes(alert.indicator)).toBe(false);
+    }
+    expect(result.alerts).toHaveLength(3);
+
+    // Only Phase 1 properties were ever queried.
+    const queried = new Set(store.latestQueries.map((query) => query.propertyKey));
+    expect([...queried].sort()).toEqual(Object.values(PROPERTY_KEYS).sort());
+
+    const config = buildV1Config();
+    expect(config.phase2.map((entry) => entry.indicator)).toEqual([...PHASE2_INDICATORS]);
+    expect(config.phase2.every((entry) => entry.enabled === false)).toBe(true);
+    for (const entry of config.phase2) {
+      expect(entry.phase).toBe(2);
+    }
+  });
+});
+
+describe("BE-5 alert run — failure handling", () => {
+  it("reports a persistence failure instead of a clean run", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+    store.alertError = { message: 'relation "alert" does not exist', code: "42P01" };
+
+    const result = await run(store);
+
+    expect(result.status).toBe("failed");
+    expect(result.failure?.category).toBe("persistence");
+    expect(result.failure?.message).toContain("alert insert failed");
+    expect(result.alertsCreated).toBe(0);
+  });
+
+  it("fails before writing anything when the rule catalogue cannot be synced", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+    store.ruleError = { message: "permission denied for table alert_rule", code: "42501" };
+
+    const result = await run(store);
+
+    expect(result.status).toBe("failed");
+    expect(result.failure?.category).toBe("persistence");
+    expect(store.alertBatches).toHaveLength(0);
+  });
+
+  it("fails when the whole-area feature of interest cannot be resolved", async () => {
+    const store = new FakeAlertStore();
+    store.featureId = null;
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await run(store);
+
+    expect(result.status).toBe("failed");
+    expect(result.failure?.category).toBe("configuration");
+    expect(result.failure?.message).toContain("whole_area");
+    expect(store.alertRowCount).toBe(0);
+  });
+
+  it("reports a failed observation read rather than evaluating on partial data", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    store.observationReadError = { message: "connection reset", code: "08006" };
+
+    const result = await run(store);
+
+    expect(result.status).toBe("failed");
+    expect(result.failure?.category).toBe("persistence");
+  });
+
+  it("reports a failed history read rather than computing from a short window", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+    store.historyError = { message: "statement timeout", code: "57014" };
+
+    const result = await run(store);
+
+    expect(result.status).toBe("failed");
+    expect(result.failure?.category).toBe("persistence");
+    expect(store.alertRowCount).toBe(0);
+  });
+
+  it("rejects an invalid evaluation instant", async () => {
+    const store = new FakeAlertStore();
+
+    const result = await run(store, { evaluatedAt: "not-a-date" });
+
+    expect(result.status).toBe("failed");
+    expect(result.failure?.category).toBe("configuration");
+    expect(store.latestQueries).toHaveLength(0);
+  });
+});
+
+describe("BE-5 alert run — explicit observations and unresolved keys", () => {
+  it("evaluates the explicitly supplied observation", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    const turbidity = store.addObservation({
+      propertyKey: PROPERTY_KEYS.turbidity,
+      featureId: FEATURE_ID,
+      phenomenonTime: CURRENT_AT,
+      value: HIGH_VALUE,
+    });
+    // A newer observation exists, but the explicit id must win.
+    store.addObservation({
+      propertyKey: PROPERTY_KEYS.turbidity,
+      featureId: FEATURE_ID,
+      phenomenonTime: "2026-09-14T06:00:00Z",
+      value: 14,
+    });
+
+    const result = await run(store, { observationIds: { turbidity: turbidity.id } });
+
+    expect(store.observationIdLookups).toContain(turbidity.id);
+    const alert = result.alerts.find((entry) => entry.indicator === "turbidity");
+    expect(alert?.observationId).toBe(turbidity.id);
+    expect(alert?.currentValue).toBe(HIGH_VALUE);
+  });
+
+  it("treats an explicit observation from another indicator as absent", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    const chlorophyll = store.addObservation({
+      propertyKey: PROPERTY_KEYS.chlorophyll,
+      featureId: FEATURE_ID,
+      phenomenonTime: CURRENT_AT,
+      value: HIGH_VALUE,
+    });
+
+    const result = await run(store, { observationIds: { turbidity: chlorophyll.id } });
+
+    expect(reasonFor(result.indicatorEvaluations, "turbidity")).toBe("missing_observation");
+    expect(result.alerts.some((alert) => alert.indicator === "turbidity")).toBe(false);
+  });
+
+  it("reports an indicator with no configured observed_property.key as unresolved", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await runAlertEvaluation(
+      {
+        store,
+        config: buildV1Config(),
+        // BE-2 has not published this key, so nothing may be read for turbidity.
+        propertyKeys: { chlorophyll: PROPERTY_KEYS.chlorophyll, water_extent: PROPERTY_KEYS.water_extent },
+      },
+      request(),
+    );
+
+    expect(result.status).toBe("partial");
+    expect(result.unresolvedIndicators).toEqual(["turbidity"]);
+    expect(result.alertsCreated).toBe(2);
+    expect(store.latestQueries.every((query) => query.propertyKey !== PROPERTY_KEYS.turbidity)).toBe(
+      true,
+    );
+  });
+});

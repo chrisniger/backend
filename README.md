@@ -1,7 +1,9 @@
 # Blue Sentinel — Backend
 
 Backend repository for the Blue Sentinel / Maritime Intelligence Platform, Vembanad Lake Phase 1.
-It owns the Supabase Edge Functions and the **BE-4 automatic satellite ingestion pipeline**.
+It owns the Supabase Edge Functions, the **BE-4 automatic satellite ingestion pipeline** and the
+**BE-5 baseline and alert logic**. Start with [`docs/backend_handoff.md`](docs/backend_handoff.md) for
+overall backend status.
 
 The frontend dashboard lives in a separate repository. Nothing in this repository serves browser code,
 and nothing here may be imported by browser code.
@@ -14,7 +16,7 @@ and nothing here may be imported by browser code.
 .
 ├── deno.json                     Deno/Edge task definitions (check, lint, test)
 ├── package.json                  Backend-only tooling and check commands
-├── tsconfig.json                 Node-side project: BE-4 modules + tests
+├── tsconfig.json                 Node-side project: BE-4 + BE-5 modules and their tests
 ├── tsconfig.edge.json            Edge/Deno project: function entrypoints
 ├── vitest.config.ts              Node test environment (no DOM)
 ├── eslint.config.js              Backend-only ESLint (no React/JSX)
@@ -22,26 +24,51 @@ and nothing here may be imported by browser code.
 │   ├── deno.d.ts                 Minimal Deno runtime shim
 │   └── edge-modules.d.ts         Bridge for the Deno-only `npm:` specifiers
 ├── docs/                         Essential engineering documentation only
+│   ├── backend_handoff.md        Backend-wide status, blockers and next actions (start here)
+│   ├── handoff.md                BE-4 detail record: decisions, phases, acceptance checklist
 │   ├── BE-4_DATA_CONTRACT.md     Confirmed BE-2 Migration 1 scene/observation contract
-│   ├── BE-4_LIVE_INTEGRATION_RUNBOOK.md  Live integration procedure (prepared, not executed)
-│   ├── handoff.md                Living BE-4 handoff: status, blockers, next actions
+│   ├── BE-4_LIVE_INTEGRATION_RUNBOOK.md  BE-4 live procedure (prepared, not executed)
+│   ├── BE-5_BASELINE_AND_ALERT_V1.md     BE-5 V1 specification (design boundary)
+│   ├── BE-5_ALERT_PERSISTENCE_V1.md      BE-5 alert persistence contract (proposed)
+│   ├── BE-5_LIVE_INTEGRATION_RUNBOOK.md  BE-5 dev/test procedure (prepared, not executed)
 │   └── PROJECT-WIDE CODE DOCUMENTATION STANDARD.md  Code documentation standard
 ├── src/test/                     Backend test suite
-│   ├── copernicus-processing.test.ts          Processing + client + orchestration
-│   ├── copernicus-persistence.test.ts         Confirmed-schema persistence + idempotency
-│   └── copernicus-ingestion-integration.test.ts  End-to-end mocked ingestion
+│   ├── copernicus-processing.test.ts          BE-4 processing + client + orchestration
+│   ├── copernicus-persistence.test.ts         BE-4 confirmed-schema persistence + idempotency
+│   ├── copernicus-ingestion-integration.test.ts  BE-4 end-to-end mocked ingestion
+│   ├── be5-fixtures.ts / be5-alert-store-fixture.ts   BE-5 test fixtures
+│   ├── be5-baseline.test.ts / be5-deviation.test.ts   BE-5 baseline + deviation arithmetic
+│   ├── be5-alert-rules.test.ts / be5-evaluation.test.ts  BE-5 rules, bands, unavailable states
+│   ├── be5-alert-persistence.test.ts / be5-alert-run.test.ts  BE-5 persistence + run
+│   ├── be5-env-config.test.ts                 BE-5 environment configuration
+│   └── be5-live-integration.test.ts           BE-5 live scenarios (opt-in, skips without a dev project)
 └── supabase/
     ├── config.toml               Supabase project config (production ref deliberately NOT pinned)
+    ├── migrations/
+    │   └── 20260915120000_be5_alert_persistence.sql   PROPOSED BE-5 migration (not applied)
     └── functions/
         ├── ais-stream/index.ts   AISStream live vessel proxy
-        └── copernicus-data/      BE-4 satellite ingestion
-            ├── index.ts          HTTP entry point (independently callable)
-            ├── client.ts         Copernicus auth + Statistics API transport
-            ├── processing.ts     Response validation, evalscript, NDTI/NDCI/NDWI
-            ├── domain.ts         Schema-independent domain types
-            ├── ingestion.ts      Ingestion orchestration
-            ├── persistence.ts    Persistence boundary + confirmed-schema mapping
-            └── supabase-store.ts PostgREST store (Edge-runtime only)
+        ├── copernicus-data/      BE-4 satellite ingestion
+        │   ├── index.ts          HTTP entry point (independently callable)
+        │   ├── client.ts         Copernicus auth + Statistics API transport
+        │   ├── processing.ts     Response validation, evalscript, NDTI/NDCI/NDWI
+        │   ├── domain.ts         Schema-independent domain types
+        │   ├── ingestion.ts      Ingestion orchestration
+        │   ├── persistence.ts    Persistence boundary + confirmed-schema mapping
+        │   └── supabase-store.ts PostgREST store (Edge-runtime only)
+        └── baseline-alerts/      BE-5 baseline & alert logic
+            ├── index.ts          HTTP entry point
+            ├── domain.ts         Indicators, direction, unavailable reasons, alert candidates
+            ├── config.ts         V1 defaults, thresholds, band rules, approval marker
+            ├── baseline.ts       Rolling mean + sample std dev, windowing, reference range
+            ├── deviation.ts      Directional deviation_score = direction x z
+            ├── rules.ts          Configurable rules, inclusive bands, single-alert collapse
+            ├── alerts.ts         AlertSink port + in-memory reference implementation
+            ├── evaluation.ts     Per-indicator orchestration and unavailable-state bookkeeping
+            ├── alert-run.ts      Loads observations, syncs rules, evaluates, persists
+            ├── alert-persistence.ts  Persistence port, row mapping, SupabaseAlertSink
+            ├── env-config.ts     V1 configuration from optional environment variables
+            └── supabase-alert-store.ts  PostgREST store for alerts (Edge-runtime only)
 ```
 
 ---
@@ -199,14 +226,18 @@ This repository does **not** create or fabricate seed data, and it does not trea
 reason to stop BE-4 development. Until the rows and the confirmed property keys exist, live
 verification stays pending and BE-4 behavior is proven through the mocked suite instead.
 
-The authoritative migration files and regenerated server-side types have not been pushed to this
-repository, and this repository deliberately carries **no migration files**.
+This repository deliberately carries **no BE-2 migration files**: the authoritative
+`scene`/`observation` migration files and regenerated server-side types have not been published.
+
+It carries exactly one migration of its own,
+`supabase/migrations/20260915120000_be5_alert_persistence.sql`, which is **new BE-5 work, PROPOSED and
+undeployed**. It is not a reconstruction of any BE-2 migration, and it must not be applied before
+shared database migration review / dev-test validation — and never to production.
 
 The only migration in the original prototype checkout creates `baseline_cache`. Its provenance is the
 prototype build history, not BE-2, so it has **not** been carried here and must not be treated as an
-authoritative BE-2 migration. BE-2 owns the confirmed `scene`/`observation` schema (Migration 1) and its
-migration files remain unpublished. Do not create replacement migrations and do not modify the
-prototype migration.
+authoritative BE-2 migration. BE-2 owns the confirmed `scene`/`observation` schema (Migration 1). Do not
+create replacement BE-2 migrations and do not modify the prototype migration.
 
 ---
 
@@ -216,17 +247,29 @@ prototype migration.
 npm test
 ```
 
-The suite (57 tests) runs entirely against mocks and needs no credentials, network, or database:
+The suite (**183 passing**) runs entirely against mocks and needs no credentials, network, or database:
 
 | File | Tests | Covers |
 |---|---|---|
 | `copernicus-processing.test.ts` | 17 | calculations, validation, usability classification, client auth/transport, orchestration outcomes |
 | `copernicus-persistence.test.ts` | 12 | confirmed-schema mapping, idempotency, persistence failures, unresolved keys, unusable imagery |
 | `copernicus-ingestion-integration.test.ts` | 28 | multi-day ingestion, duplicate runs, every persistence failure stage, cloud/no-data outcomes, partial key resolution, Copernicus failure taxonomy, secret redaction |
+| `be5-baseline.test.ts` | 20 | mean + sample standard deviation, manual-check reference range, window/feature scope, self-exclusion, insufficient history |
+| `be5-deviation.test.ts` | 9 | directional `deviation_score = direction x z`, zero variance, non-finite input, unresolved direction |
+| `be5-alert-rules.test.ts` | 12 | inclusive band thresholds, operators, disabled rules, single-alert-per-indicator collapse |
+| `be5-evaluation.test.ts` | 31 | V1 configuration, per-indicator isolation, Moderate/High bands, water extent end-to-end, unavailable states, Phase 2 exclusion |
+| `be5-alert-persistence.test.ts` | 10 | proposed alert/rule column mapping, duplicate protection, adapter failures, rule sync |
+| `be5-alert-run.test.ts` | 26 | observation loading, rule sync, first alert, repeat-run dedup, bands, water extent, insufficient history, zero variance, missing observation, persistence failures |
+| `be5-env-config.test.ts` | 18 | V1 defaults, numeric/direction/rule/indicator overrides, malformed-value rejection |
+| `be5-live-integration.test.ts` | 13 skipped | live BE-5 scenarios; opt-in only, skipped unless `BE5_LIVE_*` is set |
 
-The integration suite replaces exactly two boundaries — the Copernicus provider (mocked HTTP) and the
+The BE-4 integration suite replaces exactly two boundaries — the Copernicus provider (mocked HTTP) and the
 database (a fake implementing the `PersistenceStore` port that reproduces the confirmed unique-key
-behavior). Everything between them is the real implementation.
+behavior). Everything between them is the real implementation. The BE-5 suites work the same way: the
+calculation, rule and run modules are real, with only the alert store and observation source faked.
+
+The live suite never runs by accident — it skips itself when the `BE5_LIVE_*` variables are absent. See
+[`docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md`](docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md).
 
 When the reference rows and the confirmed `observed_property.key` values exist, live integration must
 additionally verify: first-run inserts, repeat-run record counts, and RLS/service-role access. See
@@ -241,7 +284,11 @@ additionally verify: first-run inserts, repeat-run record counts, and RLS/servic
 - `domain.ts` is a backend implementation contract, not a frontend response shape. A future shared
   contract must be transport-safe and separately versioned; the physical schema must not be exposed to
   the frontend to share a response shape.
-- BE-5 scientific thresholds, baselines, and alert rules are out of scope and must remain configurable.
+- BE-5 baselines, deviation scoring and alert rules are implemented in this repository. Every scientific
+  parameter stays configuration rather than code, and the V1 values are pilot engineering defaults, not
+  calibrated environmental limits.
+- Alerts are read through the BE-6 Dashboard API, never from the browser: the `alert` tables have RLS
+  enabled with no policy on purpose.
 - Scheduling is DO-3 scope.
 
 ---
@@ -260,6 +307,7 @@ Deploying is therefore an **intentional action**. Always name the dev/test proje
 export DEV_PROJECT_REF="<dev/test-project-ref>"
 
 supabase functions deploy copernicus-data --project-ref "$DEV_PROJECT_REF"
+supabase functions deploy baseline-alerts --project-ref "$DEV_PROJECT_REF"
 ```
 
 Rules:
@@ -271,7 +319,9 @@ Rules:
 - local-only work (`supabase functions serve ... --env-file ...`) needs no project ref and is
   unaffected.
 
-Production deployment is not part of BE-4 and is not authorized from this repository. Migration
-application is owned by BE-2 and this repository carries no migration files. See
-[`docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md`](docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md) for the dev/test
-procedure.
+Production deployment is not authorized from this repository. BE-2 owns application of the BE-2
+migrations; the single proposed BE-5 migration must go through shared database migration review /
+dev-test validation and must never be applied to production. See
+[`docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md`](docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md) and
+[`docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md`](docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md) for the dev/test
+procedures.

@@ -22,8 +22,12 @@
 #   - local-only work (`supabase functions serve ... --env-file ...`) needs no
 #     project ref and is unaffected by this placeholder.
 #
-# Migration application is owned by BE-2; this repository carries no migration
-# files and must not push schema changes.
+# Migration application is owned by BE-2. This repository carries exactly one
+# PROPOSED, UNDEPLOYED migration for BE-5 alert persistence
+# (supabase/migrations/20260915120000_be5_alert_persistence.sql). It must not be
+# pushed to any project until BE-2 has reviewed it, and it must never be applied
+# to production by this repository. Authoritative BE-2 migration files still come
+# from the BE-2 owner and must not be recreated here.
 #
 # See README §11 "Deployment safety" and docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md.
 # ---------------------------------------------------------------------------

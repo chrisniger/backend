@@ -31,6 +31,16 @@
     "supabase/functions/copernicus-data/processing.ts",
     "supabase/functions/copernicus-data/domain.ts",
     "supabase/functions/copernicus-data/ingestion.ts",
-    "supabase/functions/copernicus-data/persistence.ts"
+    "supabase/functions/copernicus-data/persistence.ts",
+    "supabase/functions/baseline-alerts/domain.ts",
+    "supabase/functions/baseline-alerts/config.ts",
+    "supabase/functions/baseline-alerts/baseline.ts",
+    "supabase/functions/baseline-alerts/deviation.ts",
+    "supabase/functions/baseline-alerts/rules.ts",
+    "supabase/functions/baseline-alerts/alerts.ts",
+    "supabase/functions/baseline-alerts/evaluation.ts",
+    "supabase/functions/baseline-alerts/alert-persistence.ts",
+    "supabase/functions/baseline-alerts/alert-run.ts",
+    "supabase/functions/baseline-alerts/env-config.ts"
   ]
 }
