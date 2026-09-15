@@ -1,0 +1,10 @@
+{
+  "tasks": {
+    "check": "deno check supabase/functions/copernicus-data/index.ts supabase/functions/ais-stream/index.ts",
+    "lint": "deno lint supabase/functions",
+    "test": "deno test --allow-env supabase/functions"
+  },
+  "compilerOptions": {
+    "lib": ["deno.ns", "dom", "dom.iterable", "esnext"]
+  }
+}

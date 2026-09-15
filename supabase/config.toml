@@ -1,0 +1,31 @@
+# ---------------------------------------------------------------------------
+# Blue Sentinel backend — Supabase project configuration.
+#
+# PRODUCTION SAFETY — READ BEFORE CHANGING THIS FILE.
+#
+# The production Blue Sentinel project ref is deliberately NOT pinned here.
+# When a project ref is present, the Supabase CLI treats it as the implicit
+# default target, so an ordinary command such as `supabase functions deploy
+# <name>` or `supabase db push` would act on the PRODUCTION project without
+# anyone choosing to. Leaving it unpinned makes the CLI fail closed instead.
+#
+# Deploying is therefore an intentional action. Always name the dev/test
+# project explicitly on the command line:
+#
+#     export DEV_PROJECT_REF="<dev/test-project-ref>"
+#     supabase functions deploy copernicus-data --project-ref "$DEV_PROJECT_REF"
+#
+# Rules:
+#   - never `supabase link` this repository to the production project;
+#   - never paste the production project ref back into this file;
+#   - every remote command must pass `--project-ref "$DEV_PROJECT_REF"`;
+#   - local-only work (`supabase functions serve ... --env-file ...`) needs no
+#     project ref and is unaffected by this placeholder.
+#
+# Migration application is owned by BE-2; this repository carries no migration
+# files and must not push schema changes.
+#
+# See README §11 "Deployment safety" and docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md.
+# ---------------------------------------------------------------------------
+
+project_id = "REPLACE_WITH_DEV_OR_TEST_PROJECT_REF"

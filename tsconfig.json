@@ -1,0 +1,36 @@
+{
+  /*
+   * Node-side backend project.
+   *
+   * Covers the schema-independent BE-4 modules and their tests, which run in
+   * Node under Vitest. The Supabase Edge entrypoints (`index.ts`, the
+   * PostgREST store, and `ais-stream`) are NOT part of this project because
+   * they depend on Deno globals and the Deno-only `npm:` import specifier.
+   * They are typechecked separately by `tsconfig.edge.json`.
+   */
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "lib": ["ES2022"],
+    "module": "ESNext",
+    "moduleDetection": "force",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitAny": false,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "skipLibCheck": true,
+    "strict": false,
+    "target": "ES2022",
+    "types": ["node", "vitest/globals"]
+  },
+  "include": [
+    "src/test/**/*.ts",
+    "supabase/functions/copernicus-data/client.ts",
+    "supabase/functions/copernicus-data/processing.ts",
+    "supabase/functions/copernicus-data/domain.ts",
+    "supabase/functions/copernicus-data/ingestion.ts",
+    "supabase/functions/copernicus-data/persistence.ts"
+  ]
+}

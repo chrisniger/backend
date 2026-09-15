@@ -1,0 +1,37 @@
+{
+  /*
+   * Edge/Deno runtime project.
+   *
+   * Covers the Supabase Edge Function entrypoints, which run on the
+   * Deno-based Edge runtime rather than in the Node test environment. It is a
+   * separate project from `tsconfig.json` so the frontend/Node TypeScript
+   * configuration can never accidentally typecheck server entrypoints and the
+   * Edge graph cannot leak browser or Node assumptions into BE-4 modules.
+   *
+   * `types: []` keeps @types/node out of the Edge graph on purpose: the
+   * runtime globals are the web-standard ones plus the minimal Deno shim in
+   * `types/deno.d.ts`. The Deno `npm:` specifier is bridged in
+   * `types/edge-modules.d.ts`.
+   */
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleDetection": "force",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitAny": false,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "skipLibCheck": true,
+    "strict": false,
+    "target": "ES2022",
+    "types": []
+  },
+  "include": [
+    "types/**/*.d.ts",
+    "supabase/functions/**/*.ts"
+  ]
+}
