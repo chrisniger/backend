@@ -4,10 +4,22 @@
 **Workstream:** BE-5 — Baseline & Alert Logic
 **Migration:** `supabase/migrations/20260915120000_be5_alert_persistence.sql` (PROPOSED)
 **Contract:** `docs/BE-5_ALERT_PERSISTENCE_V1.md`
-**Prepared:** 2026-09-15 · **Status:** prepared, unexecuted
+**Prepared:** 2026-09-15 · **Updated:** 2026-09-16 (V1.1) · **Status:** prepared, unexecuted
 
 This runbook is the exact procedure for applying the proposed BE-5 migration to a
 development/test Supabase project and running live BE-5 integration validation.
+
+**V1.1 baseline method.** The scenarios below validate the **retained rolling
+90-day** mechanics and the alert-persistence contract, and the live suite selects
+that method explicitly as the primary method
+(`buildV1Config({ baselineMethod: "rolling_window" })`). The V1.1 **seasonal
+primary** method needs three years of same-calendar-month history, which this
+unseeded project does not have, so it is covered by the unit suites
+(`be5-seasonal-baseline.test.ts`, `be5-baseline-selection.test.ts`) rather than
+live. A seasonal live scenario becomes worthwhile once a 3-year Vembanad backfill
+exists in the dev/test project; it must seed enough valid same-month scenes to
+clear `BE5_SEASONAL_MINIMUM_SAMPLES`, which is carried over from the V1 minimum of
+6 pending confirmation. See `docs/BE-5_BASELINE_AND_ALERT_V1_1.md`.
 
 ---
 

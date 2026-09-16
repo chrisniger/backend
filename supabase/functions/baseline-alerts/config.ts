@@ -14,14 +14,21 @@
 
 import type {
   AlertRule,
+  BaselineMethod,
   BaselineParameters,
+  BaselineQuality,
   BaselineStatistic,
   IndicatorDirection,
   Phase1Indicator,
   Phase2Indicator,
+  SeasonalParameters,
   VarianceBasis,
 } from "./domain.ts";
 import { PHASE1_INDICATORS, PHASE2_INDICATORS } from "./domain.ts";
+import {
+  normalizeBaselineMethodPolicy,
+  type BaselineMethodPolicy,
+} from "./baseline-method.ts";
 
 /**
  * A configuration value that is either approved and usable or explicitly still
@@ -96,8 +103,87 @@ export const V1_INDICATOR_DIRECTIONS: Partial<Record<Phase1Indicator, IndicatorD
   water_extent: 1,
 };
 
+/**
+ * V1.1 primary baseline method (V1.1 addendum: seasonal monthly baseline).
+ *
+ * Vembanad is monsoon driven, so a 90-day rolling window blends pre-monsoon and
+ * monsoon conditions and can soften a real pollution spike or fire a false
+ * alert as conditions return to normal. Same-calendar-month history is now the
+ * primary Vembanad method.
+ */
+export const V1_1_PRIMARY_BASELINE_METHOD: BaselineMethod = "seasonal_monthly";
+
+/**
+ * V1.1 fallback baseline method (the retained V1 rolling window).
+ *
+ * It is used only for a feature/zone with no seasonal history yet — a zone
+ * added later, or a future region such as the Arabian Sea corridor. It is not
+ * used for Vembanad's three indicators while seasonal history exists.
+ */
+export const V1_1_FALLBACK_BASELINE_METHOD: BaselineMethod = "rolling_window";
+
+/**
+ * V1.1 quality attributed to a fallback baseline.
+ *
+ * V1.1 names this `baseline_quality = fallback` and disables alerting for it: a
+ * fallback reading gets a provisional deviation result, not an alert. It
+ * replaces the earlier "reduced confidence" wording, which collided with the
+ * retired Confidence Score concept.
+ */
+export const V1_1_FALLBACK_BASELINE_QUALITY: BaselineQuality = "fallback";
+
+/**
+ * V1.1 seasonal span: previous same-calendar-month periods to draw on.
+ *
+ * Confirmed by the team: **3 years**. An evaluated September 2026 therefore
+ * draws on September 2023, 2024 and 2025, excluding the evaluation year's own
+ * month from its own baseline. It stays configurable, but the confirmed value
+ * is 3.
+ */
+export const V1_1_SEASONAL_MONTH_SPAN_YEARS = 3;
+
+/**
+ * V1.1 minimum valid same-month observations for a seasonal baseline.
+ *
+ * **This is the one BE-5 decision still open.** The 3-year span says how far
+ * back to look, not how much valid data must be found: three years of cloud
+ * cover could leave only three usable September scenes.
+ *
+ * It is therefore explicit, overridable configuration
+ * (`BE5_SEASONAL_MINIMUM_SAMPLES`), defaulted to the existing project-wide V1
+ * minimum rather than to a newly invented scientific threshold. Ask the team
+ * lead whether that carried-over minimum (or a different one, counted in
+ * observations rather than year aggregates) should apply. Whatever the answer,
+ * only this value changes.
+ */
+export const V1_1_SEASONAL_MINIMUM_SAMPLE_COUNT = V1_MINIMUM_SAMPLE_COUNT;
+
 export interface BaselineConfiguration {
   readonly statistic: ConfigValue<BaselineStatistic>;
+  /**
+   * Primary baseline method (`baseline_method`). V1.1 default:
+   * `seasonal_monthly`.
+   */
+  readonly method: ConfigValue<BaselineMethod>;
+  /**
+   * Fallback baseline method (`fallback_baseline_method`), or `null` when none.
+   * V1.1 default: `rolling_window`, applied only when the primary method finds
+   * no seasonal history.
+   */
+  readonly fallbackMethod: ConfigValue<BaselineMethod | null>;
+  /** `baseline_quality` attributed to a baseline the fallback method produced. */
+  readonly fallbackQuality: ConfigValue<BaselineQuality>;
+  /**
+   * Seasonal span in years (`seasonal_month_span_years`). Required by the
+   * seasonal method; undecided means no seasonal baseline may be produced.
+   */
+  readonly seasonalMonthSpanYears: ConfigValue<number>;
+  /**
+   * Minimum valid same-month observations for a seasonal baseline
+   * (`seasonal_minimum_samples`). Required by the seasonal method, and still an
+   * open BE-5 item; see {@link V1_1_SEASONAL_MINIMUM_SAMPLE_COUNT}.
+   */
+  readonly seasonalMinimumSampleCount: ConfigValue<number>;
   /** Rolling history length in days (`baseline_window_days`). */
   readonly windowDays: ConfigValue<number>;
   /** Minimum valid observations (`minimum_samples`). */
@@ -156,6 +242,11 @@ export interface AlertConfiguration {
 
 /** Naive configuration values, used to build the shipped configurations. */
 export interface AlertConfigInput {
+  readonly method: ConfigValue<BaselineMethod>;
+  readonly fallbackMethod: ConfigValue<BaselineMethod | null>;
+  readonly fallbackQuality: ConfigValue<BaselineQuality>;
+  readonly seasonalMonthSpanYears: ConfigValue<number>;
+  readonly seasonalMinimumSampleCount: ConfigValue<number>;
   readonly windowDays: ConfigValue<number>;
   readonly minimumSampleCount: ConfigValue<number>;
   readonly normalRangeMultiplier: ConfigValue<number>;
@@ -215,6 +306,11 @@ export function buildAlertConfiguration(input: AlertConfigInput): AlertConfigura
   return {
     baseline: {
       statistic: configured(V1_BASELINE_STATISTIC),
+      method: input.method,
+      fallbackMethod: input.fallbackMethod,
+      fallbackQuality: input.fallbackQuality,
+      seasonalMonthSpanYears: input.seasonalMonthSpanYears,
+      seasonalMinimumSampleCount: input.seasonalMinimumSampleCount,
       windowDays: input.windowDays,
       minimumSampleCount: input.minimumSampleCount,
       varianceBasis: configured(V1_VARIANCE_BASIS),
@@ -239,6 +335,16 @@ export function buildAlertConfiguration(input: AlertConfigInput): AlertConfigura
 
 /** Overrides applied on top of the V1 engineering defaults. */
 export interface V1ConfigOverrides {
+  /** Primary method. Omit to keep the V1.1 seasonal primary. */
+  readonly baselineMethod?: BaselineMethod;
+  /**
+   * Fallback method, or `null` for none. Omit to keep the V1.1 rolling
+   * fallback; a fallback equal to the primary is normalized to `null`.
+   */
+  readonly fallbackBaselineMethod?: BaselineMethod | null;
+  readonly fallbackQuality?: BaselineQuality;
+  readonly seasonalMonthSpanYears?: number;
+  readonly seasonalMinimumSampleCount?: number;
   readonly windowDays?: number;
   readonly minimumSampleCount?: number;
   readonly normalRangeMultiplier?: number;
@@ -250,12 +356,15 @@ export interface V1ConfigOverrides {
 }
 
 /**
- * Builds the V1 configuration from V1 defaults plus optional overrides.
+ * Builds the current (V1.1) configuration from defaults plus optional overrides.
  *
- * The defaults are the confirmed V1 engineering values (V1 §18). They are
- * pilot defaults rather than scientifically calibrated environmental limits,
- * which is precisely why every one of them can be replaced through this
- * function without touching the calculation or rule code.
+ * The defaults are the confirmed V1 engineering values (V1 §18) plus the V1.1
+ * baseline-method defaults: `seasonal_monthly` as primary with a 3-year
+ * same-month span, `rolling_window` as the fallback for a zone with no seasonal
+ * history yet, and `baseline_quality = fallback` (alerting off) on any fallback
+ * reading. They are pilot defaults rather than scientifically calibrated
+ * environmental limits, which is precisely why every one of them can be
+ * replaced through this function without touching the calculation or rule code.
  */
 export function buildV1Config(overrides: V1ConfigOverrides = {}): AlertConfiguration {
   const moderate = overrides.moderateThreshold ?? V1_MODERATE_THRESHOLD;
@@ -276,7 +385,27 @@ export function buildV1Config(overrides: V1ConfigOverrides = {}): AlertConfigura
       overrides.rules?.[indicator] ?? v1BandRules(indicator, { moderate, high });
   }
 
+  const primary = overrides.baselineMethod ?? V1_1_PRIMARY_BASELINE_METHOD;
+  let fallback =
+    overrides.fallbackBaselineMethod === undefined
+      ? V1_1_FALLBACK_BASELINE_METHOD
+      : overrides.fallbackBaselineMethod;
+  // A method cannot fall back to itself; store `null` so the configuration is
+  // honest instead of claiming a fallback that could never apply.
+  if (fallback === primary) fallback = null;
+
   return buildAlertConfiguration({
+    method: configured(primary),
+    fallbackMethod: configured(fallback),
+    fallbackQuality: configured(
+      overrides.fallbackQuality ?? V1_1_FALLBACK_BASELINE_QUALITY,
+    ),
+    seasonalMonthSpanYears: configured(
+      overrides.seasonalMonthSpanYears ?? V1_1_SEASONAL_MONTH_SPAN_YEARS,
+    ),
+    seasonalMinimumSampleCount: configured(
+      overrides.seasonalMinimumSampleCount ?? V1_1_SEASONAL_MINIMUM_SAMPLE_COUNT,
+    ),
     windowDays: configured(overrides.windowDays ?? V1_BASELINE_WINDOW_DAYS),
     minimumSampleCount: configured(overrides.minimumSampleCount ?? V1_MINIMUM_SAMPLE_COUNT),
     normalRangeMultiplier: configured(overrides.normalRangeMultiplier ?? V1_NORMAL_RANGE_MULTIPLIER),
@@ -303,6 +432,11 @@ export const BE5_V1_CONFIG: AlertConfiguration = buildV1Config();
  * rather than computing a baseline from substitute numbers.
  */
 export const BE5_CONFIG_UNCONFIGURED: AlertConfiguration = buildAlertConfiguration({
+  method: requiresApproval<BaselineMethod>(),
+  fallbackMethod: requiresApproval<BaselineMethod | null>(),
+  fallbackQuality: requiresApproval<BaselineQuality>(),
+  seasonalMonthSpanYears: requiresApproval<number>(),
+  seasonalMinimumSampleCount: requiresApproval<number>(),
   windowDays: requiresApproval<number>(),
   minimumSampleCount: requiresApproval<number>(),
   normalRangeMultiplier: requiresApproval<number>(),
@@ -344,6 +478,97 @@ export function resolveBaselineParameters(
     varianceBasis: varianceBasis.value,
     normalRangeMultiplier: normalRangeMultiplier.value,
   };
+}
+
+/**
+ * Builds the resolved V1.1 method policy, or `null` while any part is undecided.
+ *
+ * A fallback equal to the primary is normalized to no fallback rather than
+ * being silently relabelled as a fallback.
+ */
+export function resolveBaselineMethodPolicy(
+  config: BaselineConfiguration,
+): BaselineMethodPolicy | null {
+  if (
+    !isConfigured(config.method) ||
+    !isConfigured(config.fallbackMethod) ||
+    !isConfigured(config.fallbackQuality)
+  ) {
+    return null;
+  }
+
+  return normalizeBaselineMethodPolicy({
+    primary: config.method.value,
+    fallback: config.fallbackMethod.value,
+    fallbackQuality: config.fallbackQuality.value,
+  });
+}
+
+/**
+ * Builds the resolved seasonal parameters, or `null` while undecided/invalid.
+ *
+ * The aggregation rule is *not* here: it is the shipped strategy in
+ * `seasonal-baseline.ts`, overridable through the estimator port.
+ */
+export function resolveSeasonalParameters(
+  config: BaselineConfiguration,
+): SeasonalParameters | null {
+  const {
+    seasonalMonthSpanYears,
+    seasonalMinimumSampleCount,
+    varianceBasis,
+    normalRangeMultiplier,
+  } = config;
+  if (
+    !isConfigured(seasonalMonthSpanYears) ||
+    !isConfigured(seasonalMinimumSampleCount) ||
+    !isConfigured(varianceBasis) ||
+    !isConfigured(normalRangeMultiplier)
+  ) {
+    return null;
+  }
+
+  const span = seasonalMonthSpanYears.value;
+  if (!Number.isInteger(span) || span < 1) return null;
+
+  const minimumSampleCount = seasonalMinimumSampleCount.value;
+  // Sample variance divides by n-1, so a minimum below two could never yield a
+  // standard deviation; that is arithmetic, not a scientific threshold.
+  if (!Number.isInteger(minimumSampleCount) || minimumSampleCount < 2) return null;
+
+  if (!Number.isFinite(normalRangeMultiplier.value) || normalRangeMultiplier.value < 0) {
+    return null;
+  }
+
+  return {
+    monthSpanYears: span,
+    minimumSampleCount,
+    varianceBasis: varianceBasis.value,
+    normalRangeMultiplier: normalRangeMultiplier.value,
+  };
+}
+
+/**
+ * Observation lookback, in days, a run must read for the primary method.
+ *
+ * Rolling reads exactly its configured window. Seasonal deliberately
+ * over-fetches: the seasonal filter narrows to one calendar month, but the
+ * query must still reach past every contributing year, including leap years.
+ * Returns `null` when the policy or the primary method's parameters are
+ * undecided, so the run fails configuration instead of reading a guessed span.
+ */
+export function resolveBaselineLookbackDays(config: BaselineConfiguration): number | null {
+  const policy = resolveBaselineMethodPolicy(config);
+  if (policy === null) return null;
+
+  if (policy.primary === "rolling_window") {
+    const parameters = resolveBaselineParameters(config);
+    return parameters === null ? null : parameters.windowDays;
+  }
+
+  const seasonal = resolveSeasonalParameters(config);
+  if (seasonal === null) return null;
+  return (seasonal.monthSpanYears + 1) * 366;
 }
 
 /** Resolved Moderate/High thresholds, or `null` while either is undecided. */

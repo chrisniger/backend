@@ -117,18 +117,34 @@ function collapseToHighestSeverity(
   return { candidates: [...bestByIndicator.values()], skipped: superseded };
 }
 
+export interface RuleEvaluationOptions {
+  /**
+   * Whether alerting is enabled for this reading.
+   *
+   * V1.1: `false` when the reading was scored against a fallback baseline. The
+   * deviation score still exists, but no environmental alert may be raised, so
+   * every enabled rule is reported as skipped with
+   * `fallback_alerts_disabled`. Defaults to `true` for a standard baseline.
+   */
+  readonly alertsEnabled?: boolean;
+}
+
 /**
  * Evaluates the enabled rules for one current observation.
  *
  * A rule is only evaluated when the observation is valid, a deviation score
- * exists and the rule itself is enabled. Anything else yields a skipped entry
- * with an explicit reason, so an unavailable input can never become an alert.
+ * exists, the rule itself is enabled and alerting is enabled for the reading.
+ * Anything else yields a skipped entry with an explicit reason, so an
+ * unavailable input — or a provisional fallback baseline — can never become an
+ * alert.
  */
 export function evaluateRules(
   observation: CurrentObservation,
   deviation: DeviationValue,
   rules: readonly AlertRule[],
+  options: RuleEvaluationOptions = {},
 ): RuleEvaluationOutcome {
+  const alertsEnabled = options.alertsEnabled ?? true;
   const breached: AlertCandidate[] = [];
   const skipped: SkippedRule[] = [];
 
@@ -137,6 +153,15 @@ export function evaluateRules(
 
     if (!rule.enabled) {
       skipped.push({ indicator: rule.indicator, ruleId: rule.ruleId, reason: "rule_disabled" });
+      continue;
+    }
+
+    if (!alertsEnabled) {
+      skipped.push({
+        indicator: rule.indicator,
+        ruleId: rule.ruleId,
+        reason: "fallback_alerts_disabled",
+      });
       continue;
     }
 

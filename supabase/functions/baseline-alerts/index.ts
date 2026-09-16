@@ -4,11 +4,17 @@
  * Independently callable, so DO-3 can later schedule the same entry point
  * without the dashboard triggering evaluation.
  *
- * Per request it resolves the current observation, loads the 90-day history,
- * applies the V1 baseline/deviation/rule stages and persists at most one alert
- * per observation and rule. Evaluation reads confirmed Migration 1 tables and
- * writes the proposed V1 alert tables; see
+ * Per request it resolves the current observation, loads the history the
+ * configured baseline method needs, applies the baseline/deviation/rule stages
+ * and persists at most one alert per observation and rule. Evaluation reads
+ * confirmed Migration 1 tables and writes the proposed V1 alert tables; see
  * `docs/BE-5_ALERT_PERSISTENCE_V1.md`.
+ *
+ * V1.1: the primary method is the 3-year seasonal monthly baseline, read through
+ * a deliberately wider lookback that is then narrowed to the evaluated calendar
+ * month. The rolling method remains as the fallback for a feature/zone with no
+ * seasonal history, and while a fallback baseline is in use the reading is
+ * scored provisionally but raises no alert.
  */
 
 import { PHASE1_INDICATORS, type Phase1Indicator } from "./domain.ts";

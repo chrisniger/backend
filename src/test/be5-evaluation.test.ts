@@ -204,7 +204,12 @@ describe("BE-5 V1 configuration", () => {
   });
 
   it("alerts on all three Phase 1 indicators under the V1 configuration", async () => {
-    const config = buildV1Config();
+    // V1.1 makes alerting depend on the baseline method: the fallback method is
+    // provisional and must not alert. This test exercises the V1 band mechanics
+    // for all three indicators, so the retained rolling method is selected as
+    // primary; the seasonal path and fallback suppression are covered by
+    // `be5-baseline-selection.test.ts`.
+    const config = buildV1Config({ baselineMethod: "rolling_window" });
     const sink = new InMemoryAlertSink();
 
     const result = await evaluateIndicators({

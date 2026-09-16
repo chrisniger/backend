@@ -59,8 +59,11 @@ and nothing here may be imported by browser code.
         └── baseline-alerts/      BE-5 baseline & alert logic
             ├── index.ts          HTTP entry point
             ├── domain.ts         Indicators, direction, unavailable reasons, alert candidates
-            ├── config.ts         V1 defaults, thresholds, band rules, approval marker
-            ├── baseline.ts       Rolling mean + sample std dev, windowing, reference range
+            ├── config.ts         V1.1 defaults, baseline method, thresholds, band rules
+            ├── baseline-method.ts    V1.1 method policy + fallback selection rule
+            ├── seasonal-baseline.ts  V1.1 same-calendar-month scope + confirmed aggregation rule
+            ├── baseline-selection.ts V1.1 primary -> fallback routing
+            ├── baseline.ts       Retained rolling fallback: mean + sample std dev, windowing
             ├── deviation.ts      Directional deviation_score = direction x z
             ├── rules.ts          Configurable rules, inclusive bands, single-alert collapse
             ├── alerts.ts         AlertSink port + in-memory reference implementation
@@ -247,7 +250,7 @@ create replacement BE-2 migrations and do not modify the prototype migration.
 npm test
 ```
 
-The suite (**183 passing**) runs entirely against mocks and needs no credentials, network, or database:
+The suite (**271 passing**, 13 skipped) runs entirely against mocks and needs no credentials, network, or database:
 
 | File | Tests | Covers |
 |---|---|---|
@@ -256,11 +259,14 @@ The suite (**183 passing**) runs entirely against mocks and needs no credentials
 | `copernicus-ingestion-integration.test.ts` | 28 | multi-day ingestion, duplicate runs, every persistence failure stage, cloud/no-data outcomes, partial key resolution, Copernicus failure taxonomy, secret redaction |
 | `be5-baseline.test.ts` | 20 | mean + sample standard deviation, manual-check reference range, window/feature scope, self-exclusion, insufficient history |
 | `be5-deviation.test.ts` | 9 | directional `deviation_score = direction x z`, zero variance, non-finite input, unresolved direction |
-| `be5-alert-rules.test.ts` | 12 | inclusive band thresholds, operators, disabled rules, single-alert-per-indicator collapse |
+| `be5-alert-rules.test.ts` | 13 | inclusive band thresholds, operators, disabled rules, fallback alert suppression, single-alert-per-indicator collapse |
 | `be5-evaluation.test.ts` | 31 | V1 configuration, per-indicator isolation, Moderate/High bands, water extent end-to-end, unavailable states, Phase 2 exclusion |
 | `be5-alert-persistence.test.ts` | 10 | proposed alert/rule column mapping, duplicate protection, adapter failures, rule sync |
-| `be5-alert-run.test.ts` | 26 | observation loading, rule sync, first alert, repeat-run dedup, bands, water extent, insufficient history, zero variance, missing observation, persistence failures |
-| `be5-env-config.test.ts` | 18 | V1 defaults, numeric/direction/rule/indicator overrides, malformed-value rejection |
+| `be5-alert-run.test.ts` | 30 | observation loading, rule sync, first alert, repeat-run dedup, bands, water extent, unavailable states, persistence failures, V1.1 method plumbing |
+| `be5-env-config.test.ts` | 32 | V1 defaults, V1.1 method/quality/seasonal overrides, numeric/direction/rule/indicator overrides, malformed-value rejection |
+| `be5-seasonal-baseline.test.ts` | 32 | confirmed same-month aggregation, seasonal scope and exclusions, configurable minimum samples, recalculation trigger |
+| `be5-baseline-method.test.ts` | 23 | V1.1 policy resolution, self-fallback normalization, fallback selection, quality/alerting, reported method names, lookback resolution |
+| `be5-baseline-selection.test.ts` | 14 | primary/fallback routing, quality labelling, fallback alert suppression, method provenance, end-to-end method selection |
 | `be5-live-integration.test.ts` | 13 skipped | live BE-5 scenarios; opt-in only, skipped unless `BE5_LIVE_*` is set |
 
 The BE-4 integration suite replaces exactly two boundaries — the Copernicus provider (mocked HTTP) and the
@@ -285,8 +291,14 @@ additionally verify: first-run inserts, repeat-run record counts, and RLS/servic
   contract must be transport-safe and separately versioned; the physical schema must not be exposed to
   the frontend to share a response shape.
 - BE-5 baselines, deviation scoring and alert rules are implemented in this repository. Every scientific
-  parameter stays configuration rather than code, and the V1 values are pilot engineering defaults, not
-  calibrated environmental limits.
+  parameter stays configuration rather than code, and the V1/V1.1 values are pilot engineering defaults,
+  not calibrated environmental limits.
+- V1.1 baseline methods: the **seasonal monthly** baseline is the primary Vembanad method, built from
+  **all valid observations of the same calendar month** over the previous 3 years. The 90-day rolling
+  window is retained as the fallback for a zone/region with no seasonal history yet; a fallback reading
+  is reported as `baseline_method=rolling_fallback` / `baseline_quality=fallback`, keeps its provisional
+  deviation score, and raises **no alert**. The minimum seasonal sample count is the one open decision
+  and stays explicit configuration.
 - Alerts are read through the BE-6 Dashboard API, never from the browser: the `alert` tables have RLS
   enabled with no policy on purpose.
 - Scheduling is DO-3 scope.

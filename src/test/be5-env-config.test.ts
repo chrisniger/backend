@@ -6,7 +6,10 @@ import {
   type ReadEnv,
 } from "../../supabase/functions/baseline-alerts/env-config";
 import {
+  resolveBaselineLookbackDays,
+  resolveBaselineMethodPolicy,
   resolveBaselineParameters,
+  resolveSeasonalParameters,
   resolveThresholds,
 } from "../../supabase/functions/baseline-alerts/config";
 import { PHASE1_INDICATORS } from "../../supabase/functions/baseline-alerts/domain";
@@ -102,6 +105,68 @@ describe("BE-5 environment configuration", () => {
   });
 });
 
+describe("BE-5 environment configuration — V1.1 baseline method", () => {
+  it("defaults to the seasonal primary method with the rolling fallback", () => {
+    const config = resolveV1ConfigFromEnv(env({}));
+
+    expect(resolveBaselineMethodPolicy(config.baseline)).toEqual({
+      primary: "seasonal_monthly",
+      fallback: "rolling_window",
+      fallbackQuality: "fallback",
+    });
+    expect(resolveSeasonalParameters(config.baseline)?.monthSpanYears).toBe(3);
+    // The minimum valid same-month sample count is still an open BE-5 decision,
+    // so it is carried over from the configured V1 minimum of six.
+    expect(resolveSeasonalParameters(config.baseline)?.minimumSampleCount).toBe(6);
+    expect(resolveBaselineLookbackDays(config.baseline)).toBe(4 * 366);
+  });
+
+  it("switches the primary method to the retained rolling window", () => {
+    const config = resolveV1ConfigFromEnv(env({ [BE5_ENV.baselineMethod]: "rolling_window" }));
+
+    // A method cannot fall back to itself, so the fallback is normalized away.
+    expect(resolveBaselineMethodPolicy(config.baseline)).toEqual({
+      primary: "rolling_window",
+      fallback: null,
+      fallbackQuality: "fallback",
+    });
+    expect(resolveBaselineLookbackDays(config.baseline)).toBe(90);
+  });
+
+  it("disables the fallback explicitly", () => {
+    const config = resolveV1ConfigFromEnv(
+      env({ [BE5_ENV.fallbackBaselineMethod]: "none" }),
+    );
+
+    expect(resolveBaselineMethodPolicy(config.baseline)?.fallback).toBeNull();
+  });
+
+  it("applies a seasonal span override", () => {
+    const config = resolveV1ConfigFromEnv(env({ [BE5_ENV.seasonalMonthSpanYears]: "2" }));
+
+    expect(resolveSeasonalParameters(config.baseline)?.monthSpanYears).toBe(2);
+    expect(resolveBaselineLookbackDays(config.baseline)).toBe(3 * 366);
+  });
+
+  it("applies a seasonal minimum-sample override", () => {
+    const config = resolveV1ConfigFromEnv(
+      env({ [BE5_ENV.seasonalMinimumSamples]: "3" }),
+    );
+
+    // The estimator consumes this value directly, so it stays configurable while
+    // the team confirms which minimum seasonal history should use.
+    expect(resolveSeasonalParameters(config.baseline)?.minimumSampleCount).toBe(3);
+  });
+
+  it("applies a fallback-quality override", () => {
+    const config = resolveV1ConfigFromEnv(
+      env({ [BE5_ENV.fallbackBaselineQuality]: "standard" }),
+    );
+
+    expect(resolveBaselineMethodPolicy(config.baseline)?.fallbackQuality).toBe("standard");
+  });
+});
+
 describe("BE-5 environment configuration — malformed input fails loudly", () => {
   const malformed: Array<[string, Record<string, string>]> = [
     ["a non-numeric window", { [BE5_ENV.baselineWindowDays]: "ninety" }],
@@ -115,6 +180,26 @@ describe("BE-5 environment configuration — malformed input fails loudly", () =
     ["an unknown direction indicator", { [BE5_ENV.indicatorDirection]: "salinity=1" }],
     ["a direction that is not ±1", { [BE5_ENV.indicatorDirection]: "turbidity=2" }],
     ["a malformed direction pair", { [BE5_ENV.indicatorDirection]: "turbidity" }],
+    ["an unknown baseline method", { [BE5_ENV.baselineMethod]: "monthly_average" }],
+    ["an unknown fallback method", { [BE5_ENV.fallbackBaselineMethod]: "median_window" }],
+    [
+      "a fallback identical to the primary method",
+      { [BE5_ENV.baselineMethod]: "rolling_window", [BE5_ENV.fallbackBaselineMethod]: "rolling_window" },
+    ],
+    ["a fractional seasonal span", { [BE5_ENV.seasonalMonthSpanYears]: "2.5" }],
+    ["a zero seasonal span", { [BE5_ENV.seasonalMonthSpanYears]: "0" }],
+    [
+      "an unknown fallback quality",
+      { [BE5_ENV.fallbackBaselineQuality]: "reduced" },
+    ],
+    [
+      "a seasonal minimum below the sample-variance floor",
+      { [BE5_ENV.seasonalMinimumSamples]: "1" },
+    ],
+    [
+      "a fractional seasonal minimum",
+      { [BE5_ENV.seasonalMinimumSamples]: "2.5" },
+    ],
   ];
 
   it.each(malformed)("throws for %s", (_case, values) => {

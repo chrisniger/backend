@@ -9,11 +9,14 @@
 
 import type {
   AlertRule,
+  BaselineMethod,
   BaselineParameters,
+  BaselineQuality,
   CurrentObservation,
   IndicatorDirection,
   ObservationSample,
   Phase1Indicator,
+  SeasonalParameters,
 } from "../../supabase/functions/baseline-alerts/domain";
 import {
   configured,
@@ -45,6 +48,73 @@ export const FIXTURE_BASELINE_PARAMETERS: BaselineParameters = {
 
 /** FIXTURE indicator direction. V1 confirms upward adversity for turbidity. */
 export const FIXTURE_DIRECTION: IndicatorDirection = 1;
+
+/**
+ * FIXTURE seasonal span. V1.1 states "2 to 3 years"; this is a test value.
+ * The production engineering default is in `baseline-alerts/config.ts`.
+ */
+export const FIXTURE_SEASONAL_MONTH_SPAN_YEARS = 3;
+
+/**
+ * FIXTURE minimum same-month observations. The minimum seasonal sample count is
+ * still an open BE-5 decision, so tests state their own instead of relying on
+ * the carried-over production default.
+ */
+export const FIXTURE_SEASONAL_MINIMUM_SAMPLES = 3;
+
+/**
+ * FIXTURE seasonal parameters. The aggregation rule is V1.1-confirmed, so these
+ * drive the shipped estimator: all valid same-month observations across the
+ * 3-year span.
+ */
+export const FIXTURE_SEASONAL_PARAMETERS: SeasonalParameters = {
+  monthSpanYears: 3,
+  minimumSampleCount: FIXTURE_SEASONAL_MINIMUM_SAMPLES,
+  varianceBasis: "sample",
+  normalRangeMultiplier: 2,
+};
+
+/**
+ * FIXTURE seasonal baseline: mean of the [12, 13, 14] September series used by
+ * {@link fixtureSeasonalHistory} in the shared V1.1 tests.
+ *
+ * Manually: (12+13+14)/3 = 13; sample variance ((1+0+1)/2) = 1; sd = 1.
+ */
+export const FIXTURE_SEASONAL_BASELINE_VALUE = 13;
+
+/** Sample standard deviation of the same [12, 13, 14] September series. */
+export const FIXTURE_SEASONAL_BASELINE_STD_DEV = 1;
+
+/**
+ * Calendar month used by {@link fixtureSeasonalHistory}; matches the month of
+ * {@link FIXTURE_EVALUATED_AT} (2026-09-15).
+ */
+export const FIXTURE_SEASONAL_MONTH = "09";
+
+/**
+ * Builds same-calendar-month observations across previous years.
+ *
+ * `valuesByYear` is keyed by calendar year, e.g. `{ 2023: [12, 13], 2024: [14] }`.
+ */
+export function fixtureSeasonalHistory(
+  indicator: Phase1Indicator,
+  valuesByYear: Readonly<Record<number, readonly number[]>>,
+  month = FIXTURE_SEASONAL_MONTH,
+  featureId = FIXTURE_FEATURE_ID,
+): ObservationSample[] {
+  const samples: ObservationSample[] = [];
+  for (const [year, values] of Object.entries(valuesByYear)) {
+    values.forEach((value, index) => {
+      samples.push({
+        indicator,
+        featureId,
+        value,
+        observedAt: `${year}-${month}-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
+      });
+    });
+  }
+  return samples;
+}
 
 /**
  * Five values whose mean is 14 and whose sample standard deviation is exactly
@@ -141,6 +211,13 @@ export function fixtureConfig(
     directions?: Partial<Record<Phase1Indicator, IndicatorDirection>>;
     moderateThreshold?: number;
     highThreshold?: number;
+    /** Primary method; defaults to rolling so the mechanics tests exercise it. */
+    baselineMethod?: BaselineMethod;
+    fallbackBaselineMethod?: BaselineMethod | null;
+    /** Quality attributed to a fallback baseline; V1.1 default `fallback`. */
+    fallbackQuality?: BaselineQuality;
+    seasonalMonthSpanYears?: number;
+    seasonalMinimumSampleCount?: number;
   } = {},
 ): AlertConfiguration {
   const parameters = options.parameters ?? FIXTURE_BASELINE_PARAMETERS;
@@ -159,6 +236,15 @@ export function fixtureConfig(
   return {
     baseline: {
       statistic: fixtureValue(parameters.statistic),
+      method: fixtureValue(options.baselineMethod ?? "rolling_window"),
+      fallbackMethod: fixtureValue(options.fallbackBaselineMethod ?? null),
+      fallbackQuality: fixtureValue(options.fallbackQuality ?? "fallback"),
+      seasonalMonthSpanYears: fixtureValue(
+        options.seasonalMonthSpanYears ?? FIXTURE_SEASONAL_MONTH_SPAN_YEARS,
+      ),
+      seasonalMinimumSampleCount: fixtureValue(
+        options.seasonalMinimumSampleCount ?? FIXTURE_SEASONAL_MINIMUM_SAMPLES,
+      ),
       windowDays: fixtureValue(parameters.windowDays),
       minimumSampleCount: fixtureValue(parameters.minimumSampleCount),
       varianceBasis: fixtureValue(parameters.varianceBasis),

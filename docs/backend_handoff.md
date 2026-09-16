@@ -4,7 +4,7 @@
 **Pilot:** Vembanad Lake Phase 1
 **Repository:** `chrisniger/backend` (local checkout `blue-sentinel-backend`)
 **Scope:** the whole backend workspace — every workstream maintained in this repository
-**Last updated:** 2026-09-15
+**Last updated:** 2026-09-16
 
 This is the entry point for resuming backend work. It records overall state and
 points to the per-workstream detail. Read it first, then follow the links.
@@ -20,6 +20,7 @@ points to the per-workstream detail. Read it first, then follow the links.
 | `docs/BE-4_DATA_CONTRACT.md` | Authoritative confirmed Migration 1 `scene`/`observation` contract |
 | `docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md` | BE-4 live integration procedure (prepared, unexecuted) |
 | `docs/BE-5_BASELINE_AND_ALERT_V1.md` | BE-5 V1 specification — the design boundary (owner-supplied) |
+| `docs/BE-5_BASELINE_AND_ALERT_V1_1.md` | **BE-5 V1.1 addendum** — seasonal monthly primary method; rolling fallback; aggregation rule PAUSED |
 | `docs/BE-5_ALERT_PERSISTENCE_V1.md` | BE-5 alert persistence contract (PROPOSED) |
 | `docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md` | BE-5 dev/test migration + validation procedure (prepared, unexecuted) |
 | `docs/PROJECT-WIDE CODE DOCUMENTATION STANDARD.md` | Code documentation standard |
@@ -38,7 +39,7 @@ edge typecheck + tests, and exits `0`.
 | `npm run lint` | **PASS** — 0 findings |
 | `npm run typecheck` (Node) | **PASS** |
 | `npm run typecheck:edge` (Edge/Deno) | **PASS** |
-| `npm test` | **183 passed, 13 skipped** across 11 files |
+| `npm test` | **271 passed, 13 skipped** across 14 files |
 | `npm run check` | **PASS**, exit 0 |
 | `deno task check` | **NOT RUN** — Deno/Supabase CLI is not installed in this environment |
 
@@ -51,14 +52,17 @@ edge typecheck + tests, and exits `0`.
 | BE-4 | `copernicus-ingestion-integration.test.ts` | 28 |
 | BE-5 | `be5-baseline.test.ts` | 20 |
 | BE-5 | `be5-deviation.test.ts` | 9 |
-| BE-5 | `be5-alert-rules.test.ts` | 12 |
+| BE-5 | `be5-alert-rules.test.ts` | 13 |
 | BE-5 | `be5-evaluation.test.ts` | 31 |
 | BE-5 | `be5-alert-persistence.test.ts` | 10 |
-| BE-5 | `be5-alert-run.test.ts` | 26 |
-| BE-5 | `be5-env-config.test.ts` | 18 |
+| BE-5 | `be5-alert-run.test.ts` | 30 |
+| BE-5 | `be5-env-config.test.ts` | 32 |
+| BE-5 | `be5-seasonal-baseline.test.ts` | 32 |
+| BE-5 | `be5-baseline-method.test.ts` | 23 |
+| BE-5 | `be5-baseline-selection.test.ts` | 14 |
 | BE-5 | `be5-live-integration.test.ts` | **13 skipped** (opt-in, requires a dev/test project) |
 
-Totals: **57 BE-4 + 126 BE-5 = 183 passing**, plus 13 prepared live scenarios.
+Totals: **57 BE-4 + 214 BE-5 = 271 passing**, plus 13 prepared live scenarios.
 
 ### Git state
 
@@ -92,8 +96,11 @@ supabase/
     │   └── supabase-store.ts    PostgREST store (Edge-runtime only)
     └── baseline-alerts/         BE-5 baseline & alert logic
         ├── domain.ts            Indicators, direction, unavailable reasons, candidates
-        ├── config.ts            V1 defaults, approval marker, thresholds, band rules
-        ├── baseline.ts          Rolling mean + sample std dev, windowing, reference range
+        ├── config.ts            V1.1 defaults, baseline method, thresholds, band rules
+        ├── baseline-method.ts   V1.1 method policy + fallback selection rule
+        ├── seasonal-baseline.ts V1.1 same-calendar-month scope + confirmed aggregation rule
+        ├── baseline-selection.ts V1.1 primary -> fallback routing
+        ├── baseline.ts          Retained rolling fallback: mean + sample std dev, windowing
         ├── deviation.ts         Directional `deviation_score = direction × z`
         ├── rules.ts             Configurable rules, inclusive bands, single-alert collapse
         ├── alerts.ts            `AlertSink` port + in-memory reference implementation
@@ -131,24 +138,57 @@ dev/test credentials. See `docs/handoff.md` §12.
 
 ### BE-5 — Baseline and alert logic
 
-**Status: implementation complete; BE-5.6 contract complete; live validation pending.**
+**Status: implementation complete at V1.1 (seasonal aggregation rule confirmed and shipped); BE-5.6 contract complete; live validation pending.**
 
 | Task | State |
 |---|---|
 | BE-5.1 Specification | Complete — `docs/BE-5_BASELINE_AND_ALERT_V1.md` |
 | BE-5.2 Confirm live database state | Complete — only the empty legacy `baseline_cache` exists; no alert objects |
-| BE-5.3 Baseline calculator | Complete |
+| BE-5.3 Baseline calculator | Complete (now the retained rolling **fallback**) |
 | BE-5.4 Deviation-score calculator | Complete |
 | BE-5.5 Configurable rule evaluator | Complete |
 | BE-5.6 Persistent alert storage | **Contract + adapter complete and unit-tested; migration PROPOSED/UNDEPLOYED; live validation pending** |
 | BE-5.7 Missing/partial-data handling | Complete |
 | BE-5.8 Disabled Phase 2 placeholders | Complete |
-| BE-5.9 Automated tests | Complete — 126 unit tests + 13 prepared live scenarios |
+| BE-5.9 Automated tests | Complete — 214 unit tests + 13 prepared live scenarios |
 | BE-5.10 Acceptance verification | **Unit level complete; live pending** |
+| BE-5.11 V1.1 seasonal method (primary) | Complete — 3-year same-month scope and the confirmed aggregation rule (**all valid same-month observations**) implemented and tested |
+| BE-5.12 V1.1 fallback-method plumbing | Complete — fallback only for a feature/zone with no seasonal history; reported as `rolling_fallback` / `baseline_quality=fallback`, with alerting disabled |
+| BE-5.13 V1.1 baseline-method configuration | Complete — validated and overridable (method, fallback quality, seasonal span, seasonal minimum samples) |
+| BE-5.14 V1.1 seasonal recalculation decision | Complete — month close or backfill only; scheduling remains DO-3 |
 
-**V1 values now carried as configuration** (all overridable, nothing hard-coded
-in the algorithms): 90-day window, minimum 6 valid observations, rolling
-arithmetic mean, sample standard deviation, reference range `mean ± 2·std_dev`,
+**V1.1 baseline method (new):** the **seasonal monthly** baseline is the primary
+Vembanad method — each indicator is judged against the same calendar month in
+previous years, because a 90-day window blends pre-monsoon and monsoon
+conditions. The V1 **rolling 90-day** method is retained as the **fallback**,
+used only where there is no seasonal history yet (a zone added later, or a
+future region). A fallback reading is reported as `baseline_method =
+rolling_fallback` with `baseline_quality = fallback`, keeps a **provisional
+deviation score**, and **raises no alert**. The rolling implementation, deviation
+path, rule engine, duplicate protection and persistence contract are all
+unchanged; only the method-selection layer is new.
+
+**Confirmed aggregation rule (implemented):** a calendar month contributes
+**all** its valid same-month observations from the previous three years — for an
+evaluated September 2026, all valid September 2023 + 2024 + 2025 scenes pooled
+into one baseline. It is *not* one monthly aggregate per year, and the
+evaluation year's own month is excluded from its own baseline. The rule lives in
+`sameMonthObservationsEstimator`; the `SeasonalEstimator` port remains open for a
+reviewed rule change.
+
+**Only open BE-5 decision:** the **minimum valid same-month observations** for a
+seasonal baseline. The 3-year span says how far back to look, not how much valid
+data must exist. It is explicit configuration (`BE5_SEASONAL_MINIMUM_SAMPLES`),
+defaulted to the carried-over project minimum of 6 rather than a newly invented
+threshold; below it the method reports `insufficient_seasonal_history` and does
+**not** fall back. With the carried-over default and 3 contributing years, at
+least 2 valid same-month scenes per year are required.
+
+**V1/V1.1 values now carried as configuration** (all overridable, nothing
+hard-coded in the algorithms): primary method `seasonal_monthly`, fallback
+`rolling_window` at `baseline_quality = fallback`, seasonal span `3` years,
+seasonal minimum samples `6`, 90-day rolling window, minimum 6 valid rolling
+observations, sample standard deviation, reference range `mean ± 2·std_dev`,
 Moderate threshold `2.0`, High threshold `3.0`, and per-indicator adverse
 direction.
 
@@ -172,7 +212,7 @@ tasks recorded.
 
 | Category | Items |
 |---|---|
-| **Verified by automated tests** | BE-4 ingestion, persistence, idempotency, no-data handling; BE-5 baseline, deviation, rule bands, duplicate collapse, unavailable states, Phase 2 exclusion, alert mapping and adapter, environment configuration |
+| **Verified by automated tests** | BE-4 ingestion, persistence, idempotency, no-data handling; BE-5 rolling and seasonal scope, the confirmed same-month aggregation rule, configurable seasonal minimum samples, baseline-method policy and fallback selection, `baseline_quality` labelling and fallback alert suppression, recalculation triggers, deviation, rule bands, duplicate collapse, unavailable states, Phase 2 exclusion, alert mapping and adapter, environment configuration |
 | **Prepared, unexecuted** | `docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md`; `docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md`; `src/test/be5-live-integration.test.ts` (13 scenarios, skipped) |
 | **Blocked on external input** | Any live integration: reference rows, `observed_property.key` values, dev/test credentials |
 | **Blocked on a design decision** | BE-4 ingestion-run/status persistence (BE-2 Migration 2) |
@@ -185,21 +225,27 @@ tasks recorded.
 | Confirmed `observed_property.key` values (NDTI/NDCI/NDWI) | BE-4 config + BE-5 reads | Reading any real observation; both live runbooks |
 | Dev/test project reference + service-role credentials | Both live runbooks | All live validation |
 | Seeded `region`, `source`, `feature_of_interest`, `observed_property` rows | Both live runbooks | All live validation |
+| **Confirmed minimum valid same-month observations for a seasonal baseline** | BE-5 seasonal method | Nothing — it is configurable and defaults to the carried-over project minimum of 6 |
 | Shared database migration review | BE-5 migration | Applying the proposed migration |
 | BE-2 Migration 2 no-data/run-status design | BE-4 Phase 8 | Ingestion-run persistence |
 
 ## 6. Next actions
 
-1. **Obtain the confirmed `observed_property.key` values.** Nothing live can be
+1. **Confirm the minimum seasonal sample count** (`BE5_SEASONAL_MINIMUM_SAMPLES`,
+   currently the carried-over project minimum of 6): should the existing minimum
+   of 6 valid observations still apply to seasonal history, or should seasonal
+   history use a different minimum? The estimator already consumes the
+   configured value, so only the number changes.
+2. **Obtain the confirmed `observed_property.key` values.** Nothing live can be
    read or written for an indicator without them, and they must not be guessed.
-2. **Take the proposed BE-5 migration through shared database migration review /
+3. **Take the proposed BE-5 migration through shared database migration review /
    dev-test validation**, then apply it to a **development/test** project
    (`docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md` §3–§4).
-3. **Run the BE-5 live suite** (12 scenarios) and the Edge Function smoke step,
+4. **Run the BE-5 live suite** (12 scenarios) and the Edge Function smoke step,
    and fill in the runbook's acceptance evidence table (§6–§9).
-4. **Run the BE-4 live integration runbook** once its preconditions are met.
-5. **Run `deno task check`** in an Edge-capable environment.
-6. **Commit** the BE-5 implementation and documentation — **awaiting approval**.
+5. **Run the BE-4 live integration runbook** once its preconditions are met.
+6. **Run `deno task check`** in an Edge-capable environment.
+7. **Commit** the BE-5 implementation and documentation — **awaiting approval**.
 
 ## 7. Environment configuration
 
@@ -213,7 +259,7 @@ Function secret store.
 | Database | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` |
 | Other | `AISSTREAM_API_KEY` |
 | BE-4 | `BE4_OBSERVED_PROPERTY_KEY_NDTI`, `_NDCI`, `_NDWI`, `BE4_PROCESSING_VERSION` |
-| BE-5 (all optional; unset keeps the V1 default) | `BE5_BASELINE_WINDOW_DAYS`, `BE5_MINIMUM_SAMPLES`, `BE5_NORMAL_RANGE_MULTIPLIER`, `BE5_MODERATE_THRESHOLD`, `BE5_HIGH_THRESHOLD`, `BE5_INDICATOR_DIRECTION`, `BE5_INDICATORS_DISABLED`, `BE5_RULES_DISABLED` |
+| BE-5 (all optional; unset keeps the V1/V1.1 default) | `BE5_BASELINE_METHOD`, `BE5_FALLBACK_BASELINE_METHOD`, `BE5_FALLBACK_BASELINE_QUALITY`, `BE5_SEASONAL_MONTH_SPAN_YEARS`, `BE5_SEASONAL_MINIMUM_SAMPLES`, `BE5_BASELINE_WINDOW_DAYS`, `BE5_MINIMUM_SAMPLES`, `BE5_NORMAL_RANGE_MULTIPLIER`, `BE5_MODERATE_THRESHOLD`, `BE5_HIGH_THRESHOLD`, `BE5_INDICATOR_DIRECTION`, `BE5_INDICATORS_DISABLED`, `BE5_RULES_DISABLED` |
 | BE-5 live suite only (never shipped) | `BE5_LIVE_SUPABASE_URL`, `BE5_LIVE_SERVICE_ROLE_KEY`, `BE5_LIVE_FEATURE_ID`, `BE5_LIVE_PROPERTY_KEY_NDTI`, `BE5_LIVE_PROPERTY_KEY_NDCI`, `BE5_LIVE_PROPERTY_KEY_NDWI`, `BE5_LIVE_REGION`, `BE5_LIVE_SOURCE` |
 
 A malformed BE-5 value fails the request with a configuration error rather than
@@ -221,6 +267,42 @@ silently falling back, so an operator typo cannot quietly run the pilot on
 numbers nobody chose.
 
 ## 8. Change log
+
+### 2026-09-16 — BE-5 V1.1 seasonal baseline method (confirmed rule)
+
+- Updated the baseline method design to V1.1: the **seasonal monthly** baseline
+  is the primary Vembanad method, with the retained rolling 90-day window as the
+  **fallback** for a feature/zone with no seasonal history yet.
+- Added `baseline-method.ts`, `seasonal-baseline.ts` and `baseline-selection.ts`.
+  The rolling implementation was **not deleted**; it still computes the fallback
+  baseline and still carries method provenance onto every result.
+- **Implemented the confirmed seasonal aggregation rule**: all valid same-month
+  observations across the previous 3 same-calendar-month periods, pooled into one
+  baseline — not one monthly aggregate per year. The evaluation year's own month
+  is excluded from its own baseline. `SeasonalEstimator` remains an open port for
+  a reviewed rule change, but production no longer depends on injection.
+- **Replaced "reduced confidence" with `baseline_method` / `baseline_quality`**
+  throughout the V1.1 contract: a fallback reading is reported as
+  `rolling_fallback` / `fallback`, and `rolling_window` is only ever reported when
+  it is the configured primary method.
+- **Disabled alerting on a fallback baseline**: the reading still gets a
+  provisional deviation score, but `evaluateRules` reports every enabled rule as
+  `fallback_alerts_disabled` and nothing is persisted.
+- Added the seasonal recalculation decision (`month_closed` / `backfill` / `none`),
+  with scheduling left to DO-3.
+- Added configuration: `BE5_BASELINE_METHOD`, `BE5_FALLBACK_BASELINE_METHOD`,
+  `BE5_FALLBACK_BASELINE_QUALITY`, `BE5_SEASONAL_MONTH_SPAN_YEARS`,
+  `BE5_SEASONAL_MINIMUM_SAMPLES`, with self-fallback and malformed-value
+  rejection.
+- Kept the **minimum seasonal sample count** as the single open BE-5 decision:
+  configuration only, defaulted to the carried-over project minimum of 6, no
+  scientific threshold invented.
+- Added the three new suites and updated the method plumbing, configuration and
+  fixtures. Rolling scenarios now select the rolling method explicitly.
+- Added `docs/BE-5_BASELINE_AND_ALERT_V1_1.md` and documented the open item.
+
+Verification: `npm run check` — 271 passed, 13 skipped, lint 0 findings, both
+Node and Edge typechecks pass.
 
 ### 2026-09-15 — BE-5 implementation and persistence contract
 
@@ -252,6 +334,12 @@ Verification: 57/57 BE-4 tests, lint 0 findings, both typechecks pass.
 - Do not modify, restore or migrate the legacy `baseline_cache`.
 - Do not recreate BE-2 migration files from documentation; they come from the
   BE-2 owner.
+- Do not change the confirmed seasonal aggregation rule (all valid same-month
+  observations across the previous 3 years) without a reviewed decision; do not
+  collapse a year into one monthly aggregate.
+- Do not enable alerts for a fallback baseline, and do not invent a minimum
+  seasonal sample count: it is configuration (`BE5_SEASONAL_MINIMUM_SAMPLES`).
+- Do not delete the rolling 90-day implementation; it is the configured fallback.
 - Do not apply the proposed BE-5 migration to production.
 - Do not make FE-3 depend on reading the `alert` table from the browser.
 - Do not deploy, seed production data, or commit without approval.

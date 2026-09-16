@@ -4,6 +4,7 @@
 **Pilot:** Vembanad Lake Phase 1  
 **Workstream:** BE-5 — Baseline & Alert Logic  
 **Status:** V1 engineering specification  
+**Baseline method superseded by:** `docs/BE-5_BASELINE_AND_ALERT_V1_1.md` — V1.1 makes the **seasonal monthly** baseline the primary Vembanad method (§4 below) and retains the 90-day rolling window as the **fallback** for a feature/zone with no seasonal history yet. Everything else in this document (deviation, rules, duplicate protection, missing-data handling, Phase 2 exclusion) still applies unchanged.  
 **Primary input:** Valid observations produced by BE-4  
 **Architecture:** Supabase Edge Functions + Supabase Postgres/PostGIS
 
@@ -74,6 +75,16 @@ BE-5 must not create or infer a current measurement where BE-4 produced no usabl
 ---
 
 ## 4. V1 Baseline Method
+
+> **V1.1 note.** The rolling 90-day window below is no longer the primary
+> Vembanad method; it is the **fallback** for a feature/zone with no seasonal
+> history yet, and its baselines are reported as
+> `baseline_method = rolling_fallback` / `baseline_quality = fallback` with
+> alerting disabled. The primary method is the seasonal monthly baseline
+> described in `docs/BE-5_BASELINE_AND_ALERT_V1_1.md`. The scope rule
+> (`property_key + feature_id`), the minimum-sample concept, the sample variance
+> basis and the exclusion of the current observation from its own baseline all
+> still apply to both methods.
 
 A baseline represents the expected historical condition for a specific indicator and feature of interest.
 

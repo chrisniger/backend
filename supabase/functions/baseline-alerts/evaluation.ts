@@ -11,6 +11,10 @@
  * reason and never turns into an alert. That mirrors the BE-4 rule that
  * unusable satellite data produces a no-data outcome rather than a fabricated
  * measurement.
+ *
+ * V1.1 adds one more such state: a reading scored against a **fallback**
+ * baseline is evaluated and reported with its provisional deviation score, but
+ * its alerting is disabled, so no alert is emitted for it.
  */
 
 import type {
@@ -20,19 +24,17 @@ import type {
   IndicatorEvaluation,
   ObservationSample,
   QualityEligibility,
+  SeasonalEstimator,
   SkippedRule,
   UnavailableReason,
 } from "./domain.ts";
 import { PHASE1_INDICATORS } from "./domain.ts";
-import { calculateBaseline } from "./baseline.ts";
+import { resolveIndicatorBaseline } from "./baseline-selection.ts";
+import { baselineAlertsEnabled, reportedBaselineMethod } from "./baseline-method.ts";
 import { calculateDeviation } from "./deviation.ts";
 import { evaluateRules } from "./rules.ts";
 import { emitAlerts, type AlertSink } from "./alerts.ts";
-import {
-  isConfigured,
-  resolveBaselineParameters,
-  type AlertConfiguration,
-} from "./config.ts";
+import { isConfigured, type AlertConfiguration } from "./config.ts";
 
 export interface EvaluationInput {
   readonly config: AlertConfiguration;
@@ -52,13 +54,20 @@ export interface EvaluationInput {
   readonly evaluatedAt: string;
   readonly sink: AlertSink;
   readonly isEligible?: QualityEligibility;
+  /**
+   * Optional replacement for the shipped seasonal aggregation strategy (V1.1).
+   *
+   * Omitted in production: the confirmed rule — all valid same-month
+   * observations across the 3-year span — is the shipped default. This port
+   * exists for a reviewed rule change and for test doubles.
+   */
+  readonly seasonalEstimator?: SeasonalEstimator;
 }
 
 /** Evaluates one indicator, returning either its score or the reason it has none. */
 function evaluateIndicator(
   input: EvaluationInput,
   indicator: (typeof PHASE1_INDICATORS)[number],
-  parameters: ReturnType<typeof resolveBaselineParameters>,
 ): {
   evaluation: IndicatorEvaluation;
   candidates: readonly AlertCandidate[];
@@ -73,9 +82,9 @@ function evaluateIndicator(
 
   if (!configuration.enabled) return unavailable("indicator_disabled");
 
-  // An undecided window, minimum sample count or variance basis means no
-  // baseline can be established, so nothing downstream may be scored.
-  if (parameters === null) return unavailable("configuration_incomplete");
+  // An undecided method, window, seasonal span or variance basis means no
+  // baseline can be established; the selection layer reports
+  // `configuration_incomplete` for that case, and nothing downstream is scored.
 
   // Without a direction the score's sign is meaningless, so it is reported as
   // unconfigured rather than assumed.
@@ -87,14 +96,20 @@ function evaluateIndicator(
   );
   if (!current) return unavailable("missing_observation");
 
-  const baselineOutcome = calculateBaseline({
+  // V1.1: the primary seasonal method runs first and the configured fallback is
+  // used only when there is no seasonal history yet, in which case the returned
+  // baseline carries `quality: fallback` and alerting is disabled for it.
+  const baselineOutcome = resolveIndicatorBaseline({
+    config: input.config,
     indicator,
     featureId: input.featureId,
     windowEnd: input.evaluatedAt,
     history: input.history,
-    parameters,
     excludeObservationId: current.observationId,
     ...(input.isEligible === undefined ? {} : { isEligible: input.isEligible }),
+    ...(input.seasonalEstimator === undefined
+      ? {}
+      : { estimator: input.seasonalEstimator }),
   });
   if (baselineOutcome.available === false) return unavailable(baselineOutcome.reason);
 
@@ -105,10 +120,16 @@ function evaluateIndicator(
   );
   if (deviationOutcome.calculable === false) return unavailable(deviationOutcome.reason);
 
+  // V1.1: a fallback baseline still yields a provisional deviation score, but no
+  // environmental alert may be raised while the fallback method is in use.
+  const quality = baselineOutcome.baseline.quality;
+  const alertsEnabled = baselineAlertsEnabled(quality);
+
   const { candidates, skipped } = evaluateRules(
     current,
     deviationOutcome.deviation,
     configuration.rules,
+    { alertsEnabled },
   );
 
   return {
@@ -118,6 +139,10 @@ function evaluateIndicator(
       currentValue: current.value,
       observedAt: current.observedAt,
       baseline: baselineOutcome.baseline,
+      method: baselineOutcome.baseline.method,
+      reportedMethod: reportedBaselineMethod(baselineOutcome.baseline.method, quality),
+      quality,
+      alertsEnabled,
       deviationScore: deviationOutcome.deviation.deviationScore,
       zScore: deviationOutcome.deviation.zScore,
       direction: deviationOutcome.deviation.direction,
@@ -138,8 +163,6 @@ function evaluateIndicator(
  * while the alert was never recorded, which is worse than a visible error.
  */
 export async function evaluateIndicators(input: EvaluationInput): Promise<EvaluationResult> {
-  const parameters = resolveBaselineParameters(input.config.baseline);
-
   const indicatorEvaluations: IndicatorEvaluation[] = [];
   const candidates: AlertCandidate[] = [];
   const skippedRules: SkippedRule[] = [];
@@ -148,7 +171,7 @@ export async function evaluateIndicators(input: EvaluationInput): Promise<Evalua
     const configuration = input.config.indicators[indicator];
     if (configuration === undefined) continue;
 
-    const outcome = evaluateIndicator(input, indicator, parameters);
+    const outcome = evaluateIndicator(input, indicator);
     indicatorEvaluations.push(outcome.evaluation);
     candidates.push(...outcome.candidates);
     skippedRules.push(...outcome.skipped);

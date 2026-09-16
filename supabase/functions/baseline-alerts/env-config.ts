@@ -3,9 +3,11 @@
  *
  * Implements the configuration surface V1 §13 requires — baseline window,
  * minimum samples, thresholds, indicator direction, indicator enablement and
- * rule enablement — without moving any default into the environment. An unset
- * variable keeps its V1 engineering default from `config.ts`, so a deployment
- * with no BE-5 variables still behaves exactly as specified.
+ * rule enablement — plus the V1.1 baseline-method surface (primary method,
+ * fallback method and its quality, seasonal span and seasonal minimum samples).
+ * No default moves into the environment: an unset variable keeps its engineering
+ * default from `config.ts`, so a deployment with no BE-5 variables still behaves
+ * exactly as specified.
  *
  * The environment reader is injected rather than imported so this module stays
  * free of Deno globals and is unit-testable.
@@ -16,9 +18,38 @@
 
 import type { AlertConfiguration, V1ConfigOverrides } from "./config.ts";
 import { buildV1Config, V1_MODERATE_THRESHOLD, V1_HIGH_THRESHOLD } from "./config.ts";
-import { PHASE1_INDICATORS, type IndicatorDirection, type Phase1Indicator } from "./domain.ts";
+import {
+  BASELINE_METHODS,
+  BASELINE_QUALITIES,
+  PHASE1_INDICATORS,
+  type BaselineMethod,
+  type BaselineQuality,
+  type IndicatorDirection,
+  type Phase1Indicator,
+} from "./domain.ts";
+import { isBaselineMethod, isBaselineQuality } from "./baseline-method.ts";
 
 export const BE5_ENV = {
+  /** Primary baseline method: `seasonal_monthly` (V1.1 default) or `rolling_window`. */
+  baselineMethod: "BE5_BASELINE_METHOD",
+  /**
+   * Fallback baseline method: `rolling_window` (V1.1 default), another
+   * supported method, or `none` to disable falling back.
+   */
+  fallbackBaselineMethod: "BE5_FALLBACK_BASELINE_METHOD",
+  /**
+   * Quality attributed to a fallback baseline: `fallback` (V1.1 default) or
+   * `standard`.
+   */
+  fallbackBaselineQuality: "BE5_FALLBACK_BASELINE_QUALITY",
+  /** Seasonal span in whole years (V1.1 confirmed: 3). */
+  seasonalMonthSpanYears: "BE5_SEASONAL_MONTH_SPAN_YEARS",
+  /**
+   * Minimum valid same-month observations for a seasonal baseline. Unset keeps
+   * the carried-over project minimum; the team has not yet confirmed which
+   * minimum seasonal history should use.
+   */
+  seasonalMinimumSamples: "BE5_SEASONAL_MINIMUM_SAMPLES",
   baselineWindowDays: "BE5_BASELINE_WINDOW_DAYS",
   minimumSamples: "BE5_MINIMUM_SAMPLES",
   normalRangeMultiplier: "BE5_NORMAL_RANGE_MULTIPLIER",
@@ -64,6 +95,56 @@ function readList(readEnv: ReadEnv, name: string): string[] {
 
 function isPhase1Indicator(value: string): value is Phase1Indicator {
   return (PHASE1_INDICATORS as readonly string[]).includes(value);
+}
+
+/** Reads an optional baseline method name, rejecting anything unsupported. */
+function readBaselineMethod(readEnv: ReadEnv): BaselineMethod | undefined {
+  const raw = readEnv(BE5_ENV.baselineMethod);
+  if (raw === undefined || raw.trim().length === 0) return undefined;
+
+  const value = raw.trim();
+  if (!isBaselineMethod(value)) {
+    throw new InvalidBe5ConfigurationError(
+      `${BE5_ENV.baselineMethod} must be one of ${BASELINE_METHODS.join(", ")}, received '${raw}'`,
+    );
+  }
+  return value;
+}
+
+/**
+ * Reads the optional fallback method.
+ *
+ * `none`/`off` is an explicit "do not fall back"; an unset variable leaves the
+ * V1.1 default. A blank value is treated as unset rather than as `none` so an
+ * empty secret-store entry cannot silently disable the fallback.
+ */
+function readFallbackBaselineMethod(readEnv: ReadEnv): BaselineMethod | null | undefined {
+  const raw = readEnv(BE5_ENV.fallbackBaselineMethod);
+  if (raw === undefined || raw.trim().length === 0) return undefined;
+
+  const value = raw.trim().toLowerCase();
+  if (value === "none" || value === "off") return null;
+
+  if (!isBaselineMethod(value)) {
+    throw new InvalidBe5ConfigurationError(
+      `${BE5_ENV.fallbackBaselineMethod} must be one of ${BASELINE_METHODS.join(", ")}, none or off, received '${raw}'`,
+    );
+  }
+  return value;
+}
+
+/** Reads the optional fallback baseline quality, rejecting anything unsupported. */
+function readFallbackQuality(readEnv: ReadEnv): BaselineQuality | undefined {
+  const raw = readEnv(BE5_ENV.fallbackBaselineQuality);
+  if (raw === undefined || raw.trim().length === 0) return undefined;
+
+  const value = raw.trim().toLowerCase();
+  if (!isBaselineQuality(value)) {
+    throw new InvalidBe5ConfigurationError(
+      `${BE5_ENV.fallbackBaselineQuality} must be one of ${BASELINE_QUALITIES.join(", ")}, received '${raw}'`,
+    );
+  }
+  return value;
 }
 
 function readDirections(readEnv: ReadEnv): Partial<Record<Phase1Indicator, IndicatorDirection>> {
@@ -180,9 +261,48 @@ export function resolveV1ConfigFromEnv(readEnv: ReadEnv): AlertConfiguration {
     throw new InvalidBe5ConfigurationError(`${BE5_ENV.normalRangeMultiplier} must not be negative`);
   }
 
+  const primaryMethod = readBaselineMethod(readEnv);
+  const fallbackMethod = readFallbackBaselineMethod(readEnv);
+  if (primaryMethod !== undefined && primaryMethod === fallbackMethod) {
+    // Falling back to the primary method would relabel a normal result as a
+    // fallback, so an explicit self-fallback is an operator error.
+    throw new InvalidBe5ConfigurationError(
+      `${BE5_ENV.fallbackBaselineMethod} must differ from ${BE5_ENV.baselineMethod}`,
+    );
+  }
+
+  const fallbackQuality = readFallbackQuality(readEnv);
+
+  const seasonalMonthSpanYears = readNumber(readEnv, BE5_ENV.seasonalMonthSpanYears);
+  if (
+    seasonalMonthSpanYears !== undefined &&
+    (!Number.isInteger(seasonalMonthSpanYears) || seasonalMonthSpanYears < 1)
+  ) {
+    throw new InvalidBe5ConfigurationError(
+      `${BE5_ENV.seasonalMonthSpanYears} must be a whole number of years of at least 1`,
+    );
+  }
+
+  const seasonalMinimumSampleCount = readNumber(readEnv, BE5_ENV.seasonalMinimumSamples);
+  if (
+    seasonalMinimumSampleCount !== undefined &&
+    (!Number.isInteger(seasonalMinimumSampleCount) || seasonalMinimumSampleCount < 2)
+  ) {
+    // Sample variance divides by n-1, so fewer than two same-month observations
+    // could never produce a seasonal standard deviation.
+    throw new InvalidBe5ConfigurationError(
+      `${BE5_ENV.seasonalMinimumSamples} must be a whole number of at least 2 for the sample variance basis`,
+    );
+  }
+
   const overrides: V1ConfigOverrides = {
     directions: readDirections(readEnv),
     enabled: readDisabledIndicators(readEnv),
+    ...(primaryMethod === undefined ? {} : { baselineMethod: primaryMethod }),
+    ...(fallbackMethod === undefined ? {} : { fallbackBaselineMethod: fallbackMethod }),
+    ...(fallbackQuality === undefined ? {} : { fallbackQuality }),
+    ...(seasonalMonthSpanYears === undefined ? {} : { seasonalMonthSpanYears }),
+    ...(seasonalMinimumSampleCount === undefined ? {} : { seasonalMinimumSampleCount }),
     ...(moderateThreshold === undefined ? {} : { moderateThreshold }),
     ...(highThreshold === undefined ? {} : { highThreshold }),
     ...(windowDays === undefined ? {} : { windowDays }),

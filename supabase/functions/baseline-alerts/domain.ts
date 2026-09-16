@@ -58,6 +58,34 @@ export type UnavailableReason =
   | "configuration_incomplete"
   /** Fewer eligible historical observations than the configured minimum. */
   | "insufficient_history"
+  /**
+   * The primary seasonal method found no eligible same-calendar-month history
+   * for this indicator/feature.
+   *
+   * This is the only condition that permits the configured fallback method
+   * (V1.1 addendum: rolling is retained for a zone/region with no history
+   * yet), so it is reported distinctly from a merely thin history.
+   */
+  | "no_seasonal_history"
+  /**
+   * The seasonal method found eligible same-month history but too little of it
+   * to report a baseline.
+   *
+   * Deliberately distinct from `no_seasonal_history`: a thin seasonal history
+   * does **not** permit the fallback method, because falling back would evaluate
+   * the pilot with a method nobody selected. Only the complete absence of
+   * seasonal history does that.
+   */
+  | "insufficient_seasonal_history"
+  /**
+   * An injected seasonal strategy could not resolve its inputs.
+   *
+   * The shipped strategy (`sameMonthObservationsEstimator`) never reports this:
+   * V1.1's aggregation rule is confirmed. It remains in the contract so a
+   * strategy that is waiting on a future rule decision can refuse honestly
+   * instead of guessing. Like a thin history, it never triggers the fallback.
+   */
+  | "seasonal_aggregation_unresolved"
   /** No current BE-4 observation exists for this indicator. */
   | "missing_observation"
   /** A supplied value was not a finite number. */
@@ -72,6 +100,15 @@ export type UnavailableReason =
   | "indicator_disabled"
   /** The rule is switched off in configuration. */
   | "rule_disabled"
+  /**
+   * The rule is enabled, but the reading was scored against a fallback
+   * baseline, so no environmental alert may be raised for it.
+   *
+   * V1.1: a fallback baseline may still produce a provisional deviation result,
+   * but alerts are disabled while the fallback method is in use. The deviation
+   * score is reported; the alert is not.
+   */
+  | "fallback_alerts_disabled"
   /**
    * The rule breached its threshold but a higher-severity rule for the same
    * observation already produced the single alert V1 allows for that indicator.
@@ -126,6 +163,71 @@ export type VarianceBasis = "sample" | "population";
  * (`baseline_statistic = mean`), paired with a standard deviation.
  */
 export type BaselineStatistic = "mean";
+
+/**
+ * How a baseline's historical condition is assembled.
+ *
+ * V1.1 makes `seasonal_monthly` the **primary** Vembanad method: each
+ * indicator is judged against the same calendar month in previous years rather
+ * than against a window that blends pre-monsoon and monsoon conditions. The
+ * V1 `rolling_window` method is **not removed**; it is retained as the
+ * fallback for a feature/zone with no seasonal history yet.
+ *
+ * This is the *calculation* identity, which is what configuration selects. The
+ * name reported alongside a result is {@link ReportedBaselineMethod}, because a
+ * rolling baseline serving as the fallback is reported as `rolling_fallback`.
+ */
+export type BaselineMethod = "seasonal_monthly" | "rolling_window";
+
+/** Every supported baseline method, in a stable order. */
+export const BASELINE_METHODS = ["seasonal_monthly", "rolling_window"] as const;
+
+/**
+ * V1.1 `baseline_quality`: how much confidence a baseline carries.
+ *
+ * - `standard` — produced by the configured primary method (seasonal);
+ * - `fallback` — produced by the configured fallback method because the
+ *   feature/zone has no seasonal history yet. A fallback baseline is scored
+ *   provisionally and **must not raise environmental alerts**.
+ *
+ * This replaces the earlier "reduced confidence" flag. It is deliberately a
+ * quality/provenance label rather than a score, so it cannot be confused with
+ * the project's retired Confidence Score terminology.
+ */
+export type BaselineQuality = "standard" | "fallback";
+
+/** Every baseline quality, in a stable order. */
+export const BASELINE_QUALITIES = ["standard", "fallback"] as const;
+
+/**
+ * `baseline_method` as reported in the V1.1 output contract.
+ *
+ * `rolling_fallback` is the reported name of the retained rolling method when
+ * it scored a fallback baseline, matching the V1.1 decision to name the method
+ * by the role it played rather than the window it used.
+ *
+ * `rolling_window` remains representable because an operator *may* configure
+ * the rolling method as the primary method (non-Vembanad or test setups); then
+ * it is that configuration's primary result, reported under its own name.
+ */
+export type ReportedBaselineMethod = BaselineMethod | "rolling_fallback";
+
+/**
+ * Per-indicator baseline provenance reported by an alert run.
+ *
+ * V1.1 replaces the "reduced confidence" list with explicit method/quality
+ * metadata, so a dashboard or BE-6 read path can say which method scored a
+ * reading and whether alerting was enabled for it.
+ */
+export interface BaselineProvenance {
+  readonly indicator: Phase1Indicator;
+  /** `baseline_method`: `seasonal_monthly`, `rolling_fallback` (or `rolling_window`). */
+  readonly method: ReportedBaselineMethod;
+  /** `baseline_quality`: `standard` or `fallback`. */
+  readonly quality: BaselineQuality;
+  /** False for a fallback baseline: it is scored provisionally and never alerts. */
+  readonly alertsEnabled: boolean;
+}
 
 /**
  * Parameters a baseline calculation needs.
@@ -195,11 +297,129 @@ export interface BaselineValue {
    */
   readonly referenceRange: ReferenceRange;
   readonly referenceRangeMultiplier: number;
+  /**
+   * Which method produced this baseline.
+   *
+   * V1.1: `seasonal_monthly` is primary for Vembanad and `rolling_window` is
+   * the fallback. Recording the method makes a fallback baseline traceable
+   * instead of indistinguishable from a seasonal one.
+   */
+  readonly method: BaselineMethod;
+  /**
+   * Whether this baseline is a primary (`standard`) or fallback result.
+   *
+   * V1.1 `baseline_quality`. A `fallback` baseline is provisional: it is
+   * reported with its deviation score, but alert generation is disabled for it.
+   */
+  readonly quality: BaselineQuality;
 }
 
 export type BaselineOutcome =
   | { readonly available: true; readonly baseline: BaselineValue }
   | { readonly available: false; readonly reason: UnavailableReason };
+
+/**
+ * Parameters for the V1.1 seasonal (month-of-year) baseline method.
+ *
+ * Every field is still configuration. `monthSpanYears` is the "2 to 3 years"
+ * of same-month history the addendum describes; it stays a configurable
+ * engineering default because the addendum itself leaves "is 2-3 years enough
+ * history" as an open item.
+ */
+export interface SeasonalParameters {
+  /** Number of previous same-calendar-month periods to draw on. */
+  readonly monthSpanYears: number;
+  /**
+   * Minimum eligible same-month observations before a seasonal baseline may be
+   * reported.
+   *
+   * The 3-year span says how far back to look, not how much valid data must be
+   * found. The team has **not** yet confirmed which minimum applies to seasonal
+   * history, so this is explicit configuration
+   * (`BE5_SEASONAL_MINIMUM_SAMPLES`) with the existing project minimum carried
+   * over as its default. It is not a new scientific threshold, and no
+   * calculation here substitutes a value for it.
+   */
+  readonly minimumSampleCount: number;
+  /** Variability basis handed to the seasonal estimator; V1 uses `sample`. */
+  readonly varianceBasis: VarianceBasis;
+  /** Multiplier behind the seasonal reference range `mean ± multiplier × sd`. */
+  readonly normalRangeMultiplier: number;
+}
+
+/** One calendar year's eligible observations for the evaluated month. */
+export interface SeasonalMonthGroup {
+  readonly year: number;
+  readonly samples: readonly ObservationSample[];
+}
+
+/**
+ * Input to the seasonal aggregation strategy.
+ *
+ * V1.1's confirmed rule is: **all valid same-month scene observations across the
+ * historical span**, not one monthly aggregate per year. That is what
+ * {@link SeasonalAggregationInput.samples} carries — one flat, chronologically
+ * ordered list spanning every contributing year.
+ *
+ * `years` supplies the same eligible observations grouped by calendar year.
+ * The shipped strategy does not need it; it is retained so a reviewed strategy
+ * change (or a different indicator family) can consume the grouped view without
+ * re-opening the seasonal scope, deviation, rule or persistence modules.
+ */
+export interface SeasonalAggregationInput {
+  readonly indicator: Phase1Indicator;
+  readonly featureId: string;
+  /** 1-12; the calendar month being evaluated. */
+  readonly calendarMonth: number;
+  readonly years: readonly SeasonalMonthGroup[];
+  readonly samples: readonly ObservationSample[];
+  readonly parameters: SeasonalParameters;
+}
+
+/**
+ * Result of the seasonal aggregation strategy.
+ *
+ * `sampleCount` is reported by the strategy because the count differs between
+ * the two candidate rules (observation count versus year-aggregate count).
+ */
+export type SeasonalAggregationOutcome =
+  | {
+      readonly resolved: true;
+      readonly baselineValue: number;
+      readonly standardDeviation: number;
+      readonly sampleCount: number;
+    }
+  | { readonly resolved: false; readonly reason: UnavailableReason };
+
+/**
+ * Pluggable seasonal aggregation rule.
+ *
+ * The shipped rule is `sameMonthObservationsEstimator` (all valid same-month
+ * observations across the span), so production needs no injection. The port
+ * stays open so a reviewed change of rule can be supplied — or a test double
+ * used — without touching the seasonal scope, deviation, rule or persistence
+ * modules, and without re-choosing the rule inside the seasonal module.
+ */
+export type SeasonalEstimator = (input: SeasonalAggregationInput) => SeasonalAggregationOutcome;
+
+export interface SeasonalBaselineRequest {
+  readonly indicator: Phase1Indicator;
+  /** The monitoring feature whose baseline is being calculated. */
+  readonly featureId: string;
+  /** Evaluation instant; its calendar month drives the seasonal window. */
+  readonly windowEnd: string;
+  /** Historical observations; entries for other indicators or features are ignored. */
+  readonly history: readonly ObservationSample[];
+  readonly parameters: SeasonalParameters;
+  readonly isEligible?: QualityEligibility;
+  /** The observation currently being evaluated, excluded from its own baseline. */
+  readonly excludeObservationId?: string;
+  /**
+   * Optional replacement for the shipped aggregation strategy; omit in
+   * production. See {@link SeasonalEstimator}.
+   */
+  readonly estimator?: SeasonalEstimator;
+}
 
 /**
  * A deviation score with the inputs it was derived from.
@@ -287,6 +507,20 @@ export type IndicatorEvaluation =
       readonly currentValue: number;
       readonly observedAt: string;
       readonly baseline: BaselineValue;
+      /** Method behind {@link baseline}; V1.1 surfaces it per indicator. */
+      readonly method: BaselineMethod;
+      /** `baseline_method`: the reported method name, e.g. `rolling_fallback`. */
+      readonly reportedMethod: ReportedBaselineMethod;
+      /** `baseline_quality`: `standard`, or `fallback` for a provisional baseline. */
+      readonly quality: BaselineQuality;
+      /**
+       * Whether this reading could raise an alert.
+       *
+       * False whenever {@link quality} is `fallback`: the deviation score is
+       * still reported, but V1.1 disables alert generation while the fallback
+       * method is in use.
+       */
+      readonly alertsEnabled: boolean;
       readonly deviationScore: number;
       readonly zScore: number;
       readonly direction: IndicatorDirection;

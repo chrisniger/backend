@@ -21,6 +21,17 @@ import type {
   VarianceBasis,
 } from "./domain.ts";
 
+/**
+ * Method this module implements.
+ *
+ * V1.1 keeps the 90-day rolling window as the fallback method; it is no longer
+ * the primary Vembanad method but is deliberately not deleted. A baseline
+ * produced here always carries `quality: standard` on its own — the selection
+ * layer downgrades it to `fallback` when it routes to this module as the
+ * fallback method.
+ */
+export const ROLLING_BASELINE_METHOD = "rolling_window" as const;
+
 const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /**
@@ -152,6 +163,10 @@ export function calculateBaseline(request: BaselineRequest): BaselineOutcome {
       request.parameters.normalRangeMultiplier,
     ),
     referenceRangeMultiplier: request.parameters.normalRangeMultiplier,
+    method: ROLLING_BASELINE_METHOD,
+    // Standard quality by default: the caller marks a baseline as `fallback`
+    // only when it selected this method as the fallback method.
+    quality: "standard",
   };
 
   return { available: true, baseline };

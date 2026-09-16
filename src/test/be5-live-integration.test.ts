@@ -172,7 +172,14 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   // constructing the client here would throw before the skip can take effect.
   let client: SupabaseClient;
   let store: LiveAlertStore;
-  const config = buildV1Config();
+  /**
+   * V1.1 note: these scenarios verify the retained rolling-window mechanics
+   * against a live database, so the rolling method is selected explicitly as the
+   * primary method. The seasonal primary method needs 3 years of same-month
+   * history and a completed backfill, which this unseeded project cannot provide,
+   * so it is covered by the unit suites instead.
+   */
+  const config = buildV1Config({ baselineMethod: "rolling_window" });
 
   /** Every observation id this suite created, so cleanup is exact. */
   const seededObservationIds: string[] = [];

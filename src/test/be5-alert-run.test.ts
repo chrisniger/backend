@@ -45,6 +45,26 @@ function seedHistory(store: FakeAlertStore, values: readonly number[] = FIXTURE_
   }
 }
 
+/** Seeds same-calendar-month observations across previous years for every indicator. */
+function seedSeasonalHistory(
+  store: FakeAlertStore,
+  valuesByYear: Readonly<Record<number, readonly number[]>>,
+  month = "09",
+) {
+  for (const indicator of PHASE1_INDICATORS) {
+    for (const [year, values] of Object.entries(valuesByYear)) {
+      values.forEach((value, index) => {
+        store.addObservation({
+          propertyKey: PROPERTY_KEYS[indicator],
+          featureId: FEATURE_ID,
+          phenomenonTime: `${year}-${month}-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
+          value,
+        });
+      });
+    }
+  }
+}
+
 /** Seeds a current observation for every Phase 1 indicator. */
 function seedCurrent(store: FakeAlertStore, value: number, propertyKeys: Record<Phase1Indicator, string> = PROPERTY_KEYS) {
   const rows: Record<Phase1Indicator, string> = { ...propertyKeys };
@@ -65,9 +85,20 @@ function reasonFor(evaluations: readonly IndicatorEvaluation[], indicator: strin
   return evaluation.reason;
 }
 
+/**
+ * Runs with the rolling method as the primary method.
+ *
+ * These scenarios verify the retained V1 rolling mechanics directly. The V1.1
+ * seasonal primary method and its fallback are exercised in the dedicated
+ * "baseline method" describe block below.
+ */
 function run(store: FakeAlertStore, overrides: Parameters<typeof request>[0] = {}) {
   return runAlertEvaluation(
-    { store, config: buildV1Config(), propertyKeys: PROPERTY_KEYS },
+    {
+      store,
+      config: buildV1Config({ baselineMethod: "rolling_window" }),
+      propertyKeys: PROPERTY_KEYS,
+    },
     request(overrides),
   );
 }
@@ -523,7 +554,7 @@ describe("BE-5 alert run — explicit observations and unresolved keys", () => {
     const result = await runAlertEvaluation(
       {
         store,
-        config: buildV1Config(),
+        config: buildV1Config({ baselineMethod: "rolling_window" }),
         // BE-2 has not published this key, so nothing may be read for turbidity.
         propertyKeys: { chlorophyll: PROPERTY_KEYS.chlorophyll, water_extent: PROPERTY_KEYS.water_extent },
       },
@@ -536,5 +567,128 @@ describe("BE-5 alert run — explicit observations and unresolved keys", () => {
     expect(store.latestQueries.every((query) => query.propertyKey !== PROPERTY_KEYS.turbidity)).toBe(
       true,
     );
+  });
+});
+
+/**
+ * V1.1 makes the 3-year seasonal monthly baseline the primary Vembanad method.
+ * The retained rolling window is the fallback, used only for a zone/region with
+ * no seasonal history yet — and while it is in use the reading is scored
+ * provisionally (`baselineQuality: fallback`) and raises no alert.
+ */
+describe("BE-5 alert run — V1.1 baseline method", () => {
+  /** Runs with the shipped configuration, whose primary method is seasonal. */
+  function runV1_1(store: FakeAlertStore) {
+    return runAlertEvaluation(
+      {
+        store,
+        config: buildV1Config(),
+        propertyKeys: PROPERTY_KEYS,
+      },
+      request(),
+    );
+  }
+
+  /**
+   * Two valid scenes per September across the three contributing years.
+   *
+   * The shipped seasonal minimum is the carried-over V1 minimum of six
+   * observations, so a single scene per year would not clear it. Manually:
+   * mean 14, sample variance 40/5 = 8, sample sd sqrt(8) — the same arithmetic
+   * as `FIXTURE_V1_MINIMUM_VALUES`, so the HIGH_VALUE fixture still scores High.
+   */
+  const SEASONAL_VALUES_BY_YEAR = { 2023: [10, 12], 2024: [14, 14], 2025: [16, 18] };
+
+  it("reads a wider lookback for the seasonal primary method", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await runV1_1(store);
+
+    // (span 3 + 1) * 366; the seasonal filter then narrows to September.
+    expect(result.windowDays).toBe(1464);
+    expect(result.baselineMethod).toBe("seasonal_monthly");
+    for (const query of store.historyQueries) {
+      expect(query.from).toBe(isoAt(EVALUATED_AT, -1464));
+    }
+  });
+
+  it("scores against a standard-quality seasonal baseline when same-month history exists", async () => {
+    const store = new FakeAlertStore();
+    seedSeasonalHistory(store, SEASONAL_VALUES_BY_YEAR);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await runV1_1(store);
+
+    expect(result.baselineMethod).toBe("seasonal_monthly");
+    expect(result.baselineProvenance).toEqual(
+      PHASE1_INDICATORS.map((indicator) => ({
+        indicator,
+        method: "seasonal_monthly",
+        quality: "standard",
+        alertsEnabled: true,
+      })),
+    );
+
+    const evaluation = result.indicatorEvaluations.find(
+      (entry) => entry.indicator === "turbidity",
+    );
+    expect(evaluation?.evaluated).toBe(true);
+    if (evaluation?.evaluated !== true) return;
+    expect(evaluation.method).toBe("seasonal_monthly");
+    expect(evaluation.quality).toBe("standard");
+    // All six same-month scenes are pooled, not one aggregate per year.
+    expect(evaluation.baseline.sampleCount).toBe(6);
+    expect(evaluation.baseline.baselineValue).toBe(14);
+    expect(result.alertsCreated).toBe(3);
+  });
+
+  it("selects the rolling fallback and suppresses alerts when there is no seasonal history", async () => {
+    const store = new FakeAlertStore();
+    // August history only: a September reading has no comparables yet.
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await runV1_1(store);
+
+    expect(result.baselineProvenance).toEqual(
+      PHASE1_INDICATORS.map((indicator) => ({
+        indicator,
+        method: "rolling_fallback",
+        quality: "fallback",
+        alertsEnabled: false,
+      })),
+    );
+    const evaluation = result.indicatorEvaluations.find(
+      (entry) => entry.indicator === "turbidity",
+    );
+    expect(evaluation?.evaluated).toBe(true);
+    if (evaluation?.evaluated !== true) return;
+    expect(evaluation.method).toBe("rolling_window");
+    expect(evaluation.quality).toBe("fallback");
+    // The provisional score is still reported and would have breached the rule;
+    // only the fallback's alerting switch keeps this run quiet.
+    expect(evaluation.deviationScore).toBeGreaterThan(3);
+    expect(result.alertsCreated).toBe(0);
+    expect(store.alertRowCount).toBe(0);
+  });
+
+  it("neither falls back nor alerts when the seasonal history is too thin", async () => {
+    const store = new FakeAlertStore();
+    // A single September scene, plus August history the fallback could have used.
+    seedSeasonalHistory(store, { 2025: [14] });
+    seedHistory(store);
+    seedCurrent(store, HIGH_VALUE);
+
+    const result = await runV1_1(store);
+
+    expect(result.alertsCreated).toBe(0);
+    expect(store.alertRowCount).toBe(0);
+    for (const indicator of PHASE1_INDICATORS) {
+      expect(reasonFor(result.indicatorEvaluations, indicator)).toBe(
+        "insufficient_seasonal_history",
+      );
+    }
   });
 });

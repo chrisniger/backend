@@ -13,16 +13,23 @@
 
 import type {
   AlertCandidate,
+  BaselineMethod,
+  BaselineProvenance,
   CurrentObservation,
   IndicatorEvaluation,
   ObservationSample,
   Phase1Indicator,
+  SeasonalEstimator,
   SkippedRule,
   UnavailableReason,
 } from "./domain.ts";
 import { PHASE1_INDICATORS } from "./domain.ts";
 import { evaluateIndicators } from "./evaluation.ts";
-import { resolveBaselineParameters, type AlertConfiguration } from "./config.ts";
+import {
+  resolveBaselineLookbackDays,
+  resolveBaselineMethodPolicy,
+  type AlertConfiguration,
+} from "./config.ts";
 import {
   AlertPersistenceError,
   SupabaseAlertSink,
@@ -43,6 +50,14 @@ export interface AlertRunDependencies {
    * it. Guessing a key would misattribute observations.
    */
   propertyKeys: Partial<Record<Phase1Indicator, string>>;
+  /**
+   * Optional replacement for the shipped seasonal aggregation strategy (V1.1).
+   *
+   * Omitted in production: the confirmed rule — all valid same-month
+   * observations across the 3-year span — is the shipped default. The port
+   * exists for a reviewed rule change and for test doubles.
+   */
+  seasonalEstimator?: SeasonalEstimator;
 }
 
 export interface AlertRunRequest {
@@ -67,7 +82,28 @@ export interface AlertRunResult {
   status: "success" | "partial" | "failed";
   evaluatedAt: string;
   featureId: string | null;
+  /**
+   * Observation lookback, in days, used for this run.
+   *
+   * Rolling reads its configured window; the seasonal primary method
+   * deliberately over-fetches and then narrows to the evaluated calendar month.
+   */
   windowDays: number | null;
+  /**
+   * Primary baseline method resolved from configuration (V1.1: `seasonal_monthly`).
+   *
+   * Per-indicator provenance — including `rolling_fallback` on a fallback
+   * reading — is reported in {@link baselineProvenance}, because a run can mix
+   * the two when only some indicators have seasonal history.
+   */
+  baselineMethod: BaselineMethod | null;
+  /**
+   * Per-indicator `baseline_method` / `baseline_quality` for evaluated readings.
+   *
+   * Replaces the earlier "reduced confidence" list. A `fallback` entry is
+   * scored provisionally and its alerting is disabled (`alertsEnabled: false`).
+   */
+  baselineProvenance: readonly BaselineProvenance[];
   alertsCreated: number;
   alertsAlreadyPresent: number;
   alerts: readonly AlertCandidate[];
@@ -109,6 +145,8 @@ function failure(
     evaluatedAt: request.evaluatedAt,
     featureId: null,
     windowDays: null,
+    baselineMethod: null,
+    baselineProvenance: [],
     alertsCreated: 0,
     alertsAlreadyPresent: 0,
     alerts: [],
@@ -123,10 +161,17 @@ function failure(
  * Runs one V1 alert evaluation for a monitoring feature.
  *
  * Sequence: sync the rule catalogue, resolve the feature, load each enabled
- * indicator's current observation and 90-day history, evaluate, and persist at
- * most one alert per observation/rule. Missing history, zero variance and a
- * missing current observation are ordinary unavailable states — they are
- * reported per indicator and never turned into an alert or a run failure.
+ * indicator's current observation and method-appropriate history, evaluate, and
+ * persist at most one alert per observation/rule. Missing history, zero
+ * variance and a missing current observation are ordinary unavailable states —
+ * they are reported per indicator and never turned into an alert or a run
+ * failure.
+ *
+ * V1.1: history is read for the configured primary method. With the seasonal
+ * primary that means a wider lookback, because the seasonal filter narrows to
+ * one calendar month across previous years. A reading scored by the fallback
+ * method is reported in `baselineProvenance` with `quality: fallback`, and it
+ * raises no alert.
  */
 export async function runAlertEvaluation(
   deps: AlertRunDependencies,
@@ -137,9 +182,14 @@ export async function runAlertEvaluation(
     return failure(request, "configuration", `evaluatedAt is not a valid instant: ${request.evaluatedAt}`);
   }
 
-  const parameters = resolveBaselineParameters(deps.config.baseline);
-  if (parameters === null) {
-    return failure(request, "configuration", "BE-5 baseline parameters are not configured");
+  const methodPolicy = resolveBaselineMethodPolicy(deps.config.baseline);
+  const lookbackDays = resolveBaselineLookbackDays(deps.config.baseline);
+  if (methodPolicy === null || lookbackDays === null) {
+    return failure(
+      request,
+      "configuration",
+      "BE-5 baseline method or its parameters are not configured",
+    );
   }
 
   const sink = new SupabaseAlertSink(deps.store);
@@ -168,7 +218,7 @@ export async function runAlertEvaluation(
     }
 
     const featureId = feature.data.id;
-    const windowDays = parameters.windowDays;
+    const windowDays = lookbackDays;
     const windowStart = new Date(
       evaluatedAtMs - windowDays * MILLISECONDS_PER_DAY,
     ).toISOString();
@@ -234,7 +284,22 @@ export async function runAlertEvaluation(
       currentObservations,
       evaluatedAt: request.evaluatedAt,
       sink,
+      ...(deps.seasonalEstimator === undefined
+        ? {}
+        : { seasonalEstimator: deps.seasonalEstimator }),
     });
+
+    // V1.1: every evaluated reading reports the method that scored it and the
+    // quality of that baseline, so a dashboard can never present a provisional
+    // fallback result as a seasonal one.
+    const baselineProvenance: BaselineProvenance[] = evaluation.indicatorEvaluations
+      .filter((entry) => entry.evaluated === true)
+      .map((entry) => ({
+        indicator: entry.indicator,
+        method: entry.reportedMethod,
+        quality: entry.quality,
+        alertsEnabled: entry.alertsEnabled,
+      }));
 
     console.info("[BE-5] alert evaluation completed", {
       regionKey: request.regionKey,
@@ -242,6 +307,8 @@ export async function runAlertEvaluation(
       featureId,
       evaluatedAt: request.evaluatedAt,
       windowDays,
+      baselineMethod: methodPolicy.primary,
+      baselineProvenance,
       alertsCreated: evaluation.alertsCreated,
       alertsAlreadyPresent: evaluation.alertsAlreadyPresent,
       unresolvedIndicators,
@@ -258,6 +325,8 @@ export async function runAlertEvaluation(
       evaluatedAt: request.evaluatedAt,
       featureId,
       windowDays,
+      baselineMethod: methodPolicy.primary,
+      baselineProvenance,
       alertsCreated: evaluation.alertsCreated,
       alertsAlreadyPresent: evaluation.alertsAlreadyPresent,
       alerts: evaluation.alerts,

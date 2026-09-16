@@ -112,6 +112,25 @@ describe("BE-5 alert rule evaluation", () => {
     ]);
   });
 
+  it("raises no alert for a reading scored against a fallback baseline", () => {
+    const rules = v1BandRules("turbidity", { moderate: 2, high: 3 });
+    const observation = fixtureCurrent("turbidity", 25);
+
+    // The score below is comfortably in the High band, so only the alerting
+    // switch can be responsible for the empty result.
+    const enabled = evaluateRules(observation, deviation(3.9), rules, { alertsEnabled: false });
+
+    expect(enabled.candidates).toHaveLength(0);
+    expect(enabled.skipped.map((entry) => [entry.ruleId, entry.reason])).toEqual([
+      ["turbidity-v1-moderate", "fallback_alerts_disabled"],
+      ["turbidity-v1-high", "fallback_alerts_disabled"],
+    ]);
+
+    // The same inputs still alert when alerting is enabled.
+    expect(evaluateRules(observation, deviation(3.9), rules, { alertsEnabled: true }).candidates)
+      .toHaveLength(1);
+  });
+
   it("ignores rules belonging to another indicator", () => {
     const outcome = evaluateRules(fixtureCurrent("turbidity", 20), deviation(2.5), [
       fixtureRule({ indicator: "chlorophyll" }),

@@ -22,6 +22,8 @@ const baseline: BaselineValue = {
     upperBound: FIXTURE_BASELINE_MEAN + 2 * FIXTURE_BASELINE_SAMPLE_STD_DEV,
   },
   referenceRangeMultiplier: 2,
+  method: "rolling_window",
+  quality: "standard",
 };
 
 describe("BE-5 deviation score", () => {
