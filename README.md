@@ -23,18 +23,6 @@ and nothing here may be imported by browser code.
 ├── types/
 │   ├── deno.d.ts                 Minimal Deno runtime shim
 │   └── edge-modules.d.ts         Bridge for the Deno-only `npm:` specifiers
-├── docs/                         Essential engineering documentation only
-│   ├── backend_handoff.md        Backend-wide status, blockers and next actions (start here)
-│   ├── handoff.md                BE-4 detail record: decisions, phases, acceptance checklist
-│   ├── BE-4_DATA_CONTRACT.md     Confirmed BE-2 Migration 1 scene/observation contract
-│   ├── BE-4_LIVE_INTEGRATION_RUNBOOK.md  BE-4 procedure and bounded dev/test acceptance evidence
-│   ├── BE-5_BASELINE_AND_ALERT_V1.md     BE-5 V1 specification (design boundary)
-│   ├── BE-5_ALERT_PERSISTENCE_V1.md      BE-5 alert persistence contract (proposed)
-│   ├── BE-5_LIVE_INTEGRATION_RUNBOOK.md  BE-5 dev/test procedure and acceptance evidence
-│   ├── BE-6_DASHBOARD_API_V1.md          BE-6 server-side dashboard response contract
-│   ├── BE-6_INPUT_HANDOFF.md             BE-4/BE-5 data-contract handoff to BE-6
-│   ├── BE-6_Audit.md                     BE-6 pre-integration audit checklist
-│   └── PROJECT-WIDE CODE DOCUMENTATION STANDARD.md  Code documentation standard
 ├── src/test/                     Backend test suite
 │   ├── copernicus-processing.test.ts          BE-4 processing + client + orchestration
 │   ├── copernicus-persistence.test.ts         BE-4 confirmed-schema persistence + idempotency
