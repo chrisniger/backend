@@ -4,7 +4,7 @@
 **Pilot:** Vembanad Lake Phase 1
 **Repository:** `chrisniger/backend` (local checkout `blue-sentinel-backend`)
 **Scope:** the whole backend workspace — every workstream maintained in this repository
-**Last updated:** 2026-09-17
+**Last updated:** 2026-09-18 (BE-6 live dev/test acceptance)
 
 This is the entry point for resuming backend work. It records overall state and
 points to the per-workstream detail. Read it first, then follow the links.
@@ -18,11 +18,14 @@ points to the per-workstream detail. Read it first, then follow the links.
 | **`docs/backend_handoff.md`** (this file) | Backend-wide status: what exists, what is verified, what is blocked, what to do next |
 | `docs/handoff.md` | **BE-4 detail record** — confirmed decisions, phase table, BE-4 acceptance checklist |
 | `docs/BE-4_DATA_CONTRACT.md` | Authoritative confirmed Migration 1 `scene`/`observation` contract |
-| `docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md` | BE-4 live integration procedure (prepared, unexecuted) |
+| `docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md` | BE-4 live integration procedure and bounded dev/test acceptance evidence |
 | `docs/BE-5_BASELINE_AND_ALERT_V1.md` | BE-5 V1 specification — the design boundary (owner-supplied) |
 | `docs/BE-5_BASELINE_AND_ALERT_V1_1.md` | **BE-5 V1.1 addendum** — seasonal monthly primary method; rolling fallback; aggregation rule confirmed and implemented |
-| `docs/BE-5_ALERT_PERSISTENCE_V1.md` | BE-5 alert persistence contract (PROPOSED) |
-| `docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md` | BE-5 dev/test migration + validation procedure (prepared, unexecuted) |
+| `docs/BE-5_ALERT_PERSISTENCE_V1.md` | BE-5 alert persistence contract; its dev/test persistence behavior is live-validated |
+| `docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md` | BE-5 dev/test migration + validation procedure and acceptance evidence |
+| `docs/BE-6_INPUT_HANDOFF.md` | Current BE-4/BE-5 data contracts and genuine BE-6 input gaps |
+| `docs/BE-6_DASHBOARD_API_V1.md` | BE-6 V1 browser-safe response contract |
+| `docs/BE-6_Audit.md` | BE-6 pre-integration audit checklist |
 | `docs/PROJECT-WIDE CODE DOCUMENTATION STANDARD.md` | Code documentation standard |
 
 `docs/handoff.md` remains the BE-4 record and is not duplicated here. Where the
@@ -31,7 +34,7 @@ BE-4 *decisions*.
 
 ## 1. Current verified baseline
 
-Re-run on 2026-09-17 in this repository. `npm run check` = lint + typecheck +
+Re-run on 2026-09-18 in this repository. `npm run check` = lint + typecheck +
 edge typecheck + tests, and exits `0`.
 
 | Check | Result |
@@ -39,7 +42,7 @@ edge typecheck + tests, and exits `0`.
 | `npm run lint` | **PASS** — 0 findings |
 | `npm run typecheck` (Node) | **PASS** |
 | `npm run typecheck:edge` (Edge/Deno) | **PASS** |
-| `npm test` | **278 passed, 13 skipped** across 14 files |
+| `npm test` | **290 passed, 23 skipped** across 17 files |
 | `npm run check` | **PASS**, exit 0 |
 | `deno task check` | **NOT RUN** — Deno/Supabase CLI is not installed in this environment |
 
@@ -62,7 +65,7 @@ edge typecheck + tests, and exits `0`.
 | BE-5 | `be5-baseline-selection.test.ts` | 14 |
 | BE-5 | `be5-live-integration.test.ts` | **13 skipped test cases** covering 12 documented scenarios (opt-in, requires a dev/test project) |
 
-Totals: **57 BE-4 + 221 BE-5 = 278 passing**, plus 12 prepared live scenarios implemented as 13 opt-in test cases.
+Totals: **290 passing**, plus 23 opt-in live tests skipped in the ordinary local run.
 
 ### Git state
 
@@ -70,9 +73,9 @@ Totals: **57 BE-4 + 221 BE-5 = 278 passing**, plus 12 prepared live scenarios im
 |---|---|
 | Branch | `BE5_branch` |
 | `origin` | `https://github.com/chrisniger/backend.git` (fetch + push) |
-| HEAD | `0424d8f` — synchronized with `origin/BE5_branch`; two commits ahead of `origin/main` |
-| Working tree | **modified** — BE-5 review fixes from 2026-09-17 are intentionally uncommitted pending review |
-| Deployments | **none**. No migration applied. No Supabase project modified. No data seeded. |
+| HEAD | `cd4a548` — synchronized with `origin/BE5_branch` |
+| Working tree | Reconciliation documentation may be uncommitted; inspect `git status` before further work |
+| Deployments | **none**. No production project modified. Dev/test-only validation data was created and cleaned up where disposable. |
 
 The V1 and V1.1 implementation commits are on `BE5_branch`. The current
 observation-time anchoring, source-aware current selection, optional historical
@@ -86,7 +89,7 @@ pass.
 supabase/
 ├── config.toml                  Project config; production ref deliberately NOT pinned
 ├── migrations/
-│   └── 20260915120000_be5_alert_persistence.sql   PROPOSED — not applied anywhere
+│   └── 20260915120000_be5_alert_persistence.sql   Versioned BE-5 alert-persistence DDL; dev/test behavior is live-validated
 └── functions/
     ├── ais-stream/index.ts      AISStream live vessel proxy (pre-existing, untouched)
     ├── copernicus-data/         BE-4 satellite ingestion
@@ -123,17 +126,17 @@ types/                          Deno runtime shim + `npm:` specifier bridge
 
 ### BE-4 — Automatic satellite data pipeline
 
-**Status: implementation complete, live integration pending.**
+**Status: implementation complete and live-validated for bounded Vembanad dev/test acceptance.**
 
 | Area | State |
 |---|---|
 | Provider client, NDTI/NDCI/NDWI processing, ingestion orchestration | Complete |
 | Confirmed-schema `scene` / `observation` persistence | Complete |
-| Database-backed idempotency on the confirmed unique keys | Complete (verified at mock level) |
-| Unusable/cloudy imagery → no-data, never a fabricated value | Complete |
+| Database-backed idempotency on the confirmed unique keys | Complete — real rerun accepted in dev/test |
+| Unusable/cloudy imagery → no-data, never a fabricated value | Complete — real no-data intervals accepted; durable status persistence remains unresolved |
 | Secret-safe error categories and logging | Complete |
 | Ingestion-run/status persistence | **BLOCKED** — needs BE-2 Migration 2 |
-| Live integration | **PENDING** — dev/test credentials and execution still required |
+| Live integration | **COMPLETE FOR BOUNDED DEV/TEST SCOPE** — real Copernicus, persistence, rerun, and no-data safety validated |
 
 Blockers: dev/test credentials and execution. Reference data is confirmed:
 `region_id = vembanad`, `source_id = sentinel-2-l2a`, a Vembanad whole-area
@@ -211,6 +214,29 @@ No baseline table — baselines are computed on demand. RLS is enabled with **no
 policy by design: the read path is **BE-5 → Supabase → BE-6 Dashboard API →
 FE-3**, so FE-3 never reads the alert tables from the browser.
 
+### BE-6 — Main Dashboard API
+
+**Status: core implementation complete and live-validated in
+`blue-sentinel-dev_TEST`.** The read-only server-side endpoint returns
+features, all Phase-1 indicators, latest readings, bounded history, alerts,
+availability, and persisted provenance without reading `baseline_cache`.
+
+| Live acceptance item | Result |
+|---|---|
+| Checks | **15 passed, 0 failed, 1 skipped** |
+| Opt-in integration suite | **2/2 passed** |
+| Real indicator response | `ndti`, `ndci`, `ndwi`; latest observations all `2026-01-12T00:00:00+00:00` |
+| Alert response | One persisted chlorophyll Moderate alert returned |
+| 90-day history | Empty by design: January data is outside the September request window |
+| Availability | Overall and whole-area feature both `available` |
+| Pipeline state | `unknown`; `latestObservationAt` derived from observations; no unavailable reason invented |
+| Contract/RLS | No contract mismatch or RLS/authentication problem observed |
+
+The response never zero-fills missing values and exposes no unsupported alert
+status/resolution field. The durable ingestion-run/no-data persistence model
+remains the only BE-6 input gap; it is needed for a durable unavailable-reason
+or ingestion-health timeline, not for current reading/history/alert reads.
+
 ### AISStream proxy
 
 Pre-existing in this repository and untouched by BE-4/BE-5 work. No outstanding
@@ -221,30 +247,24 @@ tasks recorded.
 | Category | Items |
 |---|---|
 | **Verified by automated tests** | BE-4 ingestion, persistence, idempotency, no-data handling; BE-5 rolling and seasonal scope, the confirmed same-month aggregation rule, configurable seasonal minimum samples, baseline-method policy and fallback selection, `baseline_quality` labelling and fallback alert suppression, recalculation triggers, deviation, rule bands, duplicate collapse, unavailable states, Phase 2 exclusion, alert mapping and adapter, environment configuration |
-| **Prepared, unexecuted** | Other-calendar-month BE-4 historical backfill and seasonal acceptance; DO-3 scheduling/watermarks |
-| **Blocked on external input** | No BE-5 implementation blocker; additional calendar-month coverage is operational work |
+| **Prepared, unexecuted** | Other-calendar-month BE-4 historical backfill and seasonal acceptance; DO-3 scheduling/watermarks; deployed BE-6 smoke test |
+| **Blocked on external input** | Additional calendar-month coverage is operational work; no BE-4/BE-5/BE-6 core implementation blocker |
 | **Blocked on a design decision** | BE-4 ingestion-run/status persistence (BE-2 Migration 2) |
-| **Blocked on review** | Applying `20260915120000_be5_alert_persistence.sql` to a dev/test project |
+| **Blocked on review** | No BE-4/BE-5 implementation blocker. Any further migration lifecycle work is outside this acceptance review. |
 
 ## 5. Required external inputs
 
 | Input | Needed by | Blocks |
 |---|---|---|
-| Shared database migration review | BE-5 migration | Applying the proposed migration |
 | BE-2 Migration 2 no-data/run-status design | BE-4 Phase 8 | Ingestion-run persistence |
 
 ## 6. Next actions
 
-1. **Backfill and accept the remaining calendar months** with bounded BE-4
-   windows before a year-round pilot claim.
-2. **Take the proposed BE-5 migration through shared database migration review /
-   dev-test validation**, then apply it to a **development/test** project
-   (`docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md` §3–§4).
-3. **Run the BE-5 live suite** (12 scenarios implemented as 13 test cases) and the Edge Function smoke step,
-   and fill in the runbook's acceptance evidence table (§6–§9).
-4. **Run the BE-4 live integration runbook** once dev/test credentials are available.
-5. **Run `deno task check`** in an Edge-capable environment.
-6. **Review and commit** the current BE-5 fixes. Do not merge or push until approval.
+1. Agree the BE-2 Migration 2 ingestion-run/status model before BE-6 represents
+   durable unavailable/no-usable-data history.
+2. Backfill and accept the remaining calendar months before a year-round
+   seasonal-coverage claim.
+3. Run the optional deployed-function smoke checks only when deployment is in scope.
 
 ## 7. Environment configuration
 

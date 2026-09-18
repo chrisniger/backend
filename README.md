@@ -27,10 +27,13 @@ and nothing here may be imported by browser code.
 │   ├── backend_handoff.md        Backend-wide status, blockers and next actions (start here)
 │   ├── handoff.md                BE-4 detail record: decisions, phases, acceptance checklist
 │   ├── BE-4_DATA_CONTRACT.md     Confirmed BE-2 Migration 1 scene/observation contract
-│   ├── BE-4_LIVE_INTEGRATION_RUNBOOK.md  BE-4 live procedure (prepared, not executed)
+│   ├── BE-4_LIVE_INTEGRATION_RUNBOOK.md  BE-4 procedure and bounded dev/test acceptance evidence
 │   ├── BE-5_BASELINE_AND_ALERT_V1.md     BE-5 V1 specification (design boundary)
 │   ├── BE-5_ALERT_PERSISTENCE_V1.md      BE-5 alert persistence contract (proposed)
-│   ├── BE-5_LIVE_INTEGRATION_RUNBOOK.md  BE-5 dev/test procedure (prepared, not executed)
+│   ├── BE-5_LIVE_INTEGRATION_RUNBOOK.md  BE-5 dev/test procedure and acceptance evidence
+│   ├── BE-6_DASHBOARD_API_V1.md          BE-6 server-side dashboard response contract
+│   ├── BE-6_INPUT_HANDOFF.md             BE-4/BE-5 data-contract handoff to BE-6
+│   ├── BE-6_Audit.md                     BE-6 pre-integration audit checklist
 │   └── PROJECT-WIDE CODE DOCUMENTATION STANDARD.md  Code documentation standard
 ├── src/test/                     Backend test suite
 │   ├── copernicus-processing.test.ts          BE-4 processing + client + orchestration
@@ -72,6 +75,7 @@ and nothing here may be imported by browser code.
             ├── alert-persistence.ts  Persistence port, row mapping, SupabaseAlertSink
             ├── env-config.ts     V1 configuration from optional environment variables
             └── supabase-alert-store.ts  PostgREST store for alerts (Edge-runtime only)
+        └── dashboard-api/        BE-6 read-only dashboard API
 ```
 
 ---
@@ -249,7 +253,8 @@ create replacement BE-2 migrations and do not modify the prototype migration.
 npm test
 ```
 
-The ordinary suite (**278 passing**, 13 skipped) runs without credentials, network, or a database; the 13 skipped cases are the opt-in live Supabase suite:
+The ordinary suite (**290 passing**, 23 skipped) runs without credentials,
+network, or a database. The skipped cases are opt-in dev/test live suites:
 
 | File | Tests | Covers |
 |---|---|---|
@@ -267,6 +272,8 @@ The ordinary suite (**278 passing**, 13 skipped) runs without credentials, netwo
 | `be5-baseline-method.test.ts` | 23 | V1.1 policy resolution, self-fallback normalization, fallback selection, quality/alerting, reported method names, lookback resolution |
 | `be5-baseline-selection.test.ts` | 14 | primary/fallback routing, quality labelling, fallback alert suppression, method provenance, end-to-end method selection |
 | `be5-live-integration.test.ts` | 13 skipped | 12 documented live BE-5 scenarios implemented as 13 isolated test cases (water rise/fall are separate); opt-in only, skipped unless `BE5_LIVE_*` is set |
+| `be6-dashboard-api.test.ts` | 12 | Dashboard DTO, availability, bounded query validation, source filtering, alerts, unavailable values, and failure handling |
+| `be6-live-integration.test.ts` | 2 skipped | Read-only dev/test dashboard validation; opt-in only, skipped unless `BE6_LIVE_VALIDATE=1` |
 
 The BE-4 integration suite replaces exactly two boundaries — the Copernicus provider (mocked HTTP) and the
 database (a fake implementing the `PersistenceStore` port that reproduces the confirmed unique-key
@@ -276,9 +283,9 @@ calculation, rule and run modules are real, with only the alert store and observ
 The live suite never runs by accident — it skips itself when the `BE5_LIVE_*` variables are absent. See
 [`docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md`](docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md).
 
-Live integration must additionally verify: first-run inserts, repeat-run record counts, reference-data
-preconditions, and RLS/service-role access. See
-`docs/handoff.md`.
+BE-4, BE-5, and BE-6 live dev/test validation has passed. See the workstream
+runbooks and `docs/backend_handoff.md` for the evidence and remaining
+ingestion-run/status design gap.
 
 ---
 

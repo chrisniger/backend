@@ -1,10 +1,15 @@
-# BE-4 Live Integration Runbook (Prepared — NOT EXECUTED)
+# BE-4 Live Integration Runbook
 
 **Project:** Blue Sentinel / Maritime Intelligence Platform
 **Workstream:** BE-4 — Automatic Satellite Data Pipeline
 **Repository:** `blue-sentinel-workspace/backend`
 **Prepared:** 2026-09-15
-**Status:** **PREPARED ONLY.** No step in this runbook has been executed. Do not run it until every precondition in §1 is satisfied.
+**Updated:** 2026-09-18 (bounded Vembanad dev/test acceptance)
+**Status:** The reusable Edge-Function procedure below remains available, but
+the bounded local-backend real-Copernicus acceptance has completed in
+`blue-sentinel-dev_TEST`. It validated OAuth, Statistics API retrieval,
+dynamic whole-area resolution, persistence of `ndti` / `ndci` / `ndwi`, rerun
+idempotency, and no-fabrication behavior. It did not deploy an Edge Function.
 
 > **Guardrails — read first**
 > - Target a **development/test** Supabase project. Do not run this against production.
@@ -28,6 +33,10 @@
 | P7 | Backend suite green locally: `npm run check` (lint + both typechecks + 57 tests). | BE-4 operator | ☑ (verified 2026-09-15, pre-run) |
 
 Record the project ref used for the run here: `____________________` (never a production ref).
+
+**Recorded bounded acceptance:** `wgbdrverontxeqnaspcn`
+(`blue-sentinel-dev_TEST`, personal non-production project). Credentials and
+tokens were not recorded in this document.
 
 ---
 
@@ -364,6 +373,21 @@ Capture for the evidence pack:
 ---
 
 ## 14. Produce final BE-4 acceptance evidence
+
+### Bounded local-backend evidence (accepted)
+
+The real Copernicus → BE-4 → dev/test path was exercised without deploying an
+Edge Function. Valid January dates persisted all three confirmed Phase-1
+indicators; the January extension reached six valid observations per indicator
+across 2023–2025. A rerun was idempotent, and deliberately cloudy/no-data
+intervals did not fabricate observations. `valid_fraction` remains `NULL` when
+the Statistics API does not provide a total-pixel denominator.
+
+Durable `no_usable_data`/run-status persistence was deliberately not inferred:
+Migration 1 has no run-status structure. That design is carried forward as the
+BE-6 unavailable-state input gap in `docs/BE-6_INPUT_HANDOFF.md`.
+
+### Optional deployed-function evidence
 
 | # | Acceptance criterion | Evidence | Result |
 |---|---|---|---|
