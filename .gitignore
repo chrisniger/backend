@@ -30,6 +30,7 @@ logs/
 
 # Live integration evidence: logs, screenshots, captures (attach out-of-band, do not commit)
 evidence/
+docs/
 docs/evidence/
 docs/screenshots/
 docs/**/*.png
