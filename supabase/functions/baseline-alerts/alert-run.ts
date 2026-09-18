@@ -45,9 +45,9 @@ export interface AlertRunDependencies {
   /**
    * BE-5 indicator to the confirmed `observed_property.key` value.
    *
-   * These keys are still unpublished by BE-2, so an indicator without a
-   * configured key is reported as unresolved and no observation is read for
-   * it. Guessing a key would misattribute observations.
+   * The shipped Vembanad configuration maps turbidity/chlorophyll/water extent
+   * to ndti/ndci/ndwi. A deliberately incomplete injected mapping is still
+   * reported as unresolved rather than causing a broad observation read.
    */
   propertyKeys: Partial<Record<Phase1Indicator, string>>;
   /**
@@ -58,12 +58,22 @@ export interface AlertRunDependencies {
    * exists for a reviewed rule change and for test doubles.
    */
   seasonalEstimator?: SeasonalEstimator;
+  /**
+   * Optional historical source filter. Omitted by default because the
+   * established BE-5 baseline identity is property/indicator + feature/zone.
+   */
+  historicalSourceKey?: string;
 }
 
 export interface AlertRunRequest {
   regionKey: string;
   sourceKey: string;
-  /** Evaluation instant; the baseline window is counted back from here. */
+  /**
+   * Execution instant and latest-observation cutoff.
+   *
+   * Once an observation is resolved, its `phenomenon_time` anchors that
+   * observation's baseline window and seasonal month.
+   */
   evaluatedAt: string;
   /**
    * Optional explicit observations to evaluate, per indicator. When absent for
@@ -76,6 +86,7 @@ export interface AlertRunRequest {
 export interface AlertRunFailure {
   category: "configuration" | "persistence";
   message: string;
+  reason?: "future_observation" | "observation_source_mismatch";
 }
 
 export interface AlertRunResult {
@@ -139,6 +150,7 @@ function failure(
   request: AlertRunRequest,
   category: AlertRunFailure["category"],
   message: string,
+  reason?: AlertRunFailure["reason"],
 ): AlertRunResult {
   return {
     status: "failed",
@@ -153,7 +165,7 @@ function failure(
     indicatorEvaluations: [],
     skippedRules: [],
     unresolvedIndicators: [],
-    failure: { category, message },
+    failure: { category, message, ...(reason === undefined ? {} : { reason }) },
   };
 }
 
@@ -219,9 +231,6 @@ export async function runAlertEvaluation(
 
     const featureId = feature.data.id;
     const windowDays = lookbackDays;
-    const windowStart = new Date(
-      evaluatedAtMs - windowDays * MILLISECONDS_PER_DAY,
-    ).toISOString();
 
     const history: ObservationSample[] = [];
     const currentObservations: CurrentObservation[] = [];
@@ -244,20 +253,41 @@ export async function runAlertEvaluation(
         featureId,
       });
       if (currentRow.error) {
-        return failure(request, "persistence", `${currentRow.error.message}`);
+        return failure(
+          request,
+          currentRow.error.reason === undefined ? "persistence" : "configuration",
+          currentRow.error.message,
+          currentRow.error.reason,
+        );
       }
-      if (currentRow.data) {
-        const current = toCurrentObservation(indicator, currentRow.data);
-        // A non-finite stored value is not a measurement; the indicator is left
-        // as a missing observation rather than evaluated against a bad number.
-        if (current) currentObservations.push(current);
-      }
+      if (!currentRow.data) continue;
 
+      const current = toCurrentObservation(indicator, currentRow.data);
+      // A non-finite stored value is not a measurement; the indicator is left
+      // as a missing observation rather than evaluated against a bad number.
+      if (!current) continue;
+      currentObservations.push(current);
+
+      const observationAtMs = Date.parse(current.observedAt);
+      // The evaluator will report an invalid timestamp as an unavailable
+      // baseline. Avoid issuing a malformed history query in that case.
+      if (!Number.isFinite(observationAtMs)) continue;
+
+      const windowStart = new Date(
+        observationAtMs - windowDays * MILLISECONDS_PER_DAY,
+      ).toISOString();
       const rows = await deps.store.findObservationHistory({
         propertyKey,
         featureId,
         from: windowStart,
-        to: request.evaluatedAt,
+        // Never let observations after the target reading enter its baseline,
+        // even when an explicit historical observation is replayed much later.
+        to: current.observedAt,
+        // Intentionally omitted: baseline scope remains property/indicator +
+        // feature/zone until source participation is separately decided.
+        ...(deps.historicalSourceKey === undefined
+          ? {}
+          : { sourceKey: deps.historicalSourceKey }),
       });
       if (rows.error) {
         return failure(request, "persistence", `observation history read failed: ${rows.error.message}`);
@@ -349,19 +379,39 @@ async function resolveCurrentObservation(
   indicator: Phase1Indicator,
   scope: { propertyKey: string; featureId: string },
 ) {
+  type ResolutionError = { message: string; reason?: AlertRunFailure["reason"] };
   const explicitId = request.observationIds?.[indicator];
   if (explicitId) {
     const byId = await store.findObservationById(explicitId);
     if (byId.error) {
-      return { data: null, error: { message: `observation lookup failed: ${byId.error.message}` } };
+      return { data: null, error: { message: `observation lookup failed: ${byId.error.message}` } as ResolutionError };
     }
     // An explicitly requested observation belonging to another indicator or
-    // feature is not this indicator's reading, so it is treated as absent.
-    if (
-      byId.data &&
-      (byId.data.property_key !== scope.propertyKey || byId.data.feature_id !== scope.featureId)
-    ) {
+    // feature/source is not this indicator's reading.
+    if (byId.data &&
+      (byId.data.property_key !== scope.propertyKey || byId.data.feature_id !== scope.featureId)) {
       return { data: null, error: null };
+    }
+    if (byId.data && byId.data.source_id !== request.sourceKey) {
+      return {
+        data: null,
+        error: {
+          message: `observation ${explicitId} does not match the requested indicator, feature, or source`,
+          reason: "observation_source_mismatch",
+        } as ResolutionError,
+      };
+    }
+    if (byId.data) {
+      const observationAtMs = Date.parse(byId.data.phenomenon_time);
+      if (Number.isFinite(observationAtMs) && observationAtMs > Date.parse(request.evaluatedAt)) {
+        return {
+          data: null,
+          error: {
+            message: `future_observation: observation ${explicitId} occurs after evaluatedAt`,
+            reason: "future_observation",
+          } as ResolutionError,
+        };
+      }
     }
     return { data: byId.data, error: null };
   }
@@ -369,6 +419,7 @@ async function resolveCurrentObservation(
   const latest = await store.findLatestObservation({
     propertyKey: scope.propertyKey,
     featureId: scope.featureId,
+    sourceKey: request.sourceKey,
     atOrBefore: request.evaluatedAt,
   });
   if (latest.error) {

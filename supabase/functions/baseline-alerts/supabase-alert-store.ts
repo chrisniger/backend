@@ -100,6 +100,7 @@ export function createSupabaseAlertStore(url: string, serviceRoleKey: string): A
         .select(OBSERVATION_COLUMNS)
         .eq("property_key", query.propertyKey)
         .eq("feature_id", query.featureId)
+        .eq("source_id", query.sourceKey)
         .lte("phenomenon_time", query.atOrBefore)
         .order("phenomenon_time", { ascending: false })
         .limit(1)
@@ -112,14 +113,15 @@ export function createSupabaseAlertStore(url: string, serviceRoleKey: string): A
     },
 
     async findObservationHistory(query) {
-      const { data, error } = await client
+      let request = client
         .from("observation")
         .select(OBSERVATION_COLUMNS)
         .eq("property_key", query.propertyKey)
         .eq("feature_id", query.featureId)
         .gte("phenomenon_time", query.from)
-        .lte("phenomenon_time", query.to)
-        .order("phenomenon_time", { ascending: true });
+        .lte("phenomenon_time", query.to);
+      if (query.sourceKey !== undefined) request = request.eq("source_id", query.sourceKey);
+      const { data, error } = await request.order("phenomenon_time", { ascending: true });
 
       return {
         data: Array.isArray(data)

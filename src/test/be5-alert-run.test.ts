@@ -20,9 +20,9 @@ const FEATURE_ID = "feature-whole-area-1";
  * published the real keys, so tests use clearly synthetic placeholders.
  */
 const PROPERTY_KEYS: Record<Phase1Indicator, string> = {
-  turbidity: "test-property-ndti",
-  chlorophyll: "test-property-ndci",
-  water_extent: "test-property-ndwi",
+  turbidity: "ndti",
+  chlorophyll: "ndci",
+  water_extent: "ndwi",
 };
 
 /**
@@ -173,7 +173,7 @@ describe("BE-5 alert run — first evaluation", () => {
     ]);
   });
 
-  it("asks for the V1 90-day window ending at the evaluation instant", async () => {
+  it("asks for the V1 90-day window ending at each target observation", async () => {
     const store = new FakeAlertStore();
     seedHistory(store);
     seedCurrent(store, HIGH_VALUE);
@@ -183,8 +183,8 @@ describe("BE-5 alert run — first evaluation", () => {
     expect(result.windowDays).toBe(90);
     expect(store.historyQueries).toHaveLength(3);
     for (const query of store.historyQueries) {
-      expect(query.from).toBe(isoAt(EVALUATED_AT, -90));
-      expect(query.to).toBe(EVALUATED_AT);
+      expect(query.from).toBe(isoAt(CURRENT_AT, -90));
+      expect(query.to).toBe(CURRENT_AT);
       expect(query.featureId).toBe(FEATURE_ID);
     }
   });
@@ -530,6 +530,141 @@ describe("BE-5 alert run — explicit observations and unresolved keys", () => {
     expect(alert?.currentValue).toBe(HIGH_VALUE);
   });
 
+  it("excludes observations after an explicit historical target from its rolling baseline", async () => {
+    const store = new FakeAlertStore();
+    const targetAt = "2025-08-20T00:00:00Z";
+    store.addSeries(PROPERTY_KEYS.turbidity, FEATURE_ID, FIXTURE_V1_MINIMUM_VALUES, "2025-07-01T00:00:00Z");
+    const target = store.addObservation({
+      propertyKey: PROPERTY_KEYS.turbidity,
+      featureId: FEATURE_ID,
+      phenomenonTime: targetAt,
+      value: HIGH_VALUE,
+    });
+    // These values would dominate the baseline if the later execution instant
+    // rather than the target observation bounded the history query.
+    store.addSeries(PROPERTY_KEYS.turbidity, FEATURE_ID, [100, 100, 100, 100, 100, 100], "2025-09-01T00:00:00Z");
+
+    const result = await run(store, {
+      evaluatedAt: "2026-09-15T00:00:00Z",
+      observationIds: { turbidity: target.id },
+    });
+
+    const evaluation = result.indicatorEvaluations.find(
+      (entry) => entry.indicator === "turbidity",
+    );
+    expect(evaluation?.evaluated).toBe(true);
+    if (evaluation?.evaluated !== true) return;
+    expect(evaluation.baseline.sampleCount).toBe(6);
+    expect(evaluation.baseline.baselineValue).toBe(14);
+    const query = store.historyQueries.find(
+      (entry) => entry.propertyKey === PROPERTY_KEYS.turbidity,
+    );
+    expect(query?.to).toBe(targetAt);
+  });
+
+  it("rejects an explicit observation after evaluatedAt", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    const future = store.addObservation({
+      propertyKey: PROPERTY_KEYS.turbidity,
+      featureId: FEATURE_ID,
+      phenomenonTime: "2026-09-16T00:00:00Z",
+      value: HIGH_VALUE,
+    });
+
+    const result = await run(store, { observationIds: { turbidity: future.id } });
+
+    expect(result.status).toBe("failed");
+    expect(result.failure).toMatchObject({
+      category: "configuration",
+      reason: "future_observation",
+    });
+    expect(result.alertsCreated).toBe(0);
+  });
+
+  it("accepts an explicit observation exactly at evaluatedAt", async () => {
+    const store = new FakeAlertStore();
+    seedHistory(store);
+    const target = store.addObservation({
+      propertyKey: PROPERTY_KEYS.turbidity,
+      featureId: FEATURE_ID,
+      phenomenonTime: EVALUATED_AT,
+      value: HIGH_VALUE,
+    });
+
+    const result = await run(store, { observationIds: { turbidity: target.id } });
+
+    expect(result.status).toBe("success");
+    expect(result.alerts.some((alert) => alert.observationId === target.id)).toBe(true);
+  });
+
+  it("selects the requested source for current observations without changing baseline scope", async () => {
+    const store = new FakeAlertStore();
+    store.addSeries(PROPERTY_KEYS.turbidity, FEATURE_ID, FIXTURE_V1_MINIMUM_VALUES, SERIES_START);
+    store.addSeries(PROPERTY_KEYS.turbidity, FEATURE_ID, [100, 100, 100, 100, 100, 100], SERIES_START);
+    for (const row of store.observations.values()) {
+      if (row.value === 100) row.source_id = "alternate-source";
+    }
+    store.addObservation({
+      propertyKey: PROPERTY_KEYS.turbidity,
+      featureId: FEATURE_ID,
+      phenomenonTime: CURRENT_AT,
+      value: HIGH_VALUE,
+      sourceId: "sentinel-2-l2a",
+    });
+    store.addObservation({
+      propertyKey: PROPERTY_KEYS.turbidity,
+      featureId: FEATURE_ID,
+      // This newer alternate-source row must not win current-observation
+      // selection for the requested sentinel source.
+      phenomenonTime: "2026-09-14T01:00:00Z",
+      value: 3,
+      sourceId: "alternate-source",
+    });
+
+    const result = await run(store);
+    const evaluation = result.indicatorEvaluations.find((entry) => entry.indicator === "turbidity");
+    expect(evaluation?.evaluated).toBe(true);
+    if (evaluation?.evaluated !== true) return;
+    expect(evaluation.currentValue).toBe(HIGH_VALUE);
+    expect(evaluation.baseline.sampleCount).toBe(12);
+    expect(store.latestQueries.find((query) => query.propertyKey === PROPERTY_KEYS.turbidity)?.sourceKey)
+      .toBe("sentinel-2-l2a");
+    expect(store.historyQueries.find((query) => query.propertyKey === PROPERTY_KEYS.turbidity)?.sourceKey)
+      .toBeUndefined();
+  });
+
+  it("can opt historical baseline reads into a source filter independently", async () => {
+    const store = new FakeAlertStore();
+    store.addSeries(PROPERTY_KEYS.turbidity, FEATURE_ID, FIXTURE_V1_MINIMUM_VALUES, SERIES_START);
+    store.addSeries(PROPERTY_KEYS.turbidity, FEATURE_ID, [100, 100, 100, 100, 100, 100], SERIES_START);
+    for (const row of store.observations.values()) {
+      if (row.value === 100) row.source_id = "alternate-source";
+    }
+    const requested = store.addObservation({
+      propertyKey: PROPERTY_KEYS.turbidity,
+      featureId: FEATURE_ID,
+      phenomenonTime: CURRENT_AT,
+      value: HIGH_VALUE,
+    });
+
+    const result = await runAlertEvaluation(
+      {
+        store,
+        config: buildV1Config({ baselineMethod: "rolling_window" }),
+        propertyKeys: PROPERTY_KEYS,
+        historicalSourceKey: "sentinel-2-l2a",
+      },
+      request({ observationIds: { turbidity: requested.id } }),
+    );
+    const evaluation = result.indicatorEvaluations.find((entry) => entry.indicator === "turbidity");
+    expect(evaluation?.evaluated).toBe(true);
+    if (evaluation?.evaluated !== true) return;
+    expect(evaluation.baseline.sampleCount).toBe(6);
+    expect(store.historyQueries.find((query) => query.propertyKey === PROPERTY_KEYS.turbidity)?.sourceKey)
+      .toBe("sentinel-2-l2a");
+  });
+
   it("treats an explicit observation from another indicator as absent", async () => {
     const store = new FakeAlertStore();
     seedHistory(store);
@@ -578,14 +713,17 @@ describe("BE-5 alert run — explicit observations and unresolved keys", () => {
  */
 describe("BE-5 alert run — V1.1 baseline method", () => {
   /** Runs with the shipped configuration, whose primary method is seasonal. */
-  function runV1_1(store: FakeAlertStore) {
+  function runV1_1(
+    store: FakeAlertStore,
+    overrides: Parameters<typeof request>[0] = {},
+  ) {
     return runAlertEvaluation(
       {
         store,
         config: buildV1Config(),
         propertyKeys: PROPERTY_KEYS,
       },
-      request(),
+      request(overrides),
     );
   }
 
@@ -610,8 +748,64 @@ describe("BE-5 alert run — V1.1 baseline method", () => {
     expect(result.windowDays).toBe(1464);
     expect(result.baselineMethod).toBe("seasonal_monthly");
     for (const query of store.historyQueries) {
-      expect(query.from).toBe(isoAt(EVALUATED_AT, -1464));
+      expect(query.from).toBe(isoAt(CURRENT_AT, -1464));
+      expect(query.to).toBe(CURRENT_AT);
     }
+  });
+
+  it("uses August seasonal history for an explicit August 2025 observation", async () => {
+    const store = new FakeAlertStore();
+    seedSeasonalHistory(store, { 2022: [10, 12], 2023: [14, 14], 2024: [16, 18] }, "08");
+    const target = store.addObservation({
+      propertyKey: PROPERTY_KEYS.turbidity,
+      featureId: FEATURE_ID,
+      phenomenonTime: "2025-08-20T00:00:00Z",
+      value: HIGH_VALUE,
+    });
+
+    const result = await runV1_1(store, {
+      evaluatedAt: "2026-09-15T00:00:00Z",
+      observationIds: { turbidity: target.id },
+    });
+
+    const evaluation = result.indicatorEvaluations.find(
+      (entry) => entry.indicator === "turbidity",
+    );
+    expect(evaluation?.evaluated).toBe(true);
+    if (evaluation?.evaluated !== true) return;
+    expect(evaluation.baseline.method).toBe("seasonal_monthly");
+    expect(evaluation.baseline.sampleCount).toBe(6);
+    expect(evaluation.baseline.baselineValue).toBe(14);
+    expect(evaluation.baseline.periodStart).toContain("2022-08-");
+    expect(evaluation.baseline.periodEnd).toContain("2024-08-");
+  });
+
+  it("does not let request execution time shift an explicit observation's seasonal month", async () => {
+    const store = new FakeAlertStore();
+    seedSeasonalHistory(store, { 2022: [10, 12], 2023: [14, 14], 2024: [16, 18] }, "08");
+    // September history has a deliberately different mean. If `evaluatedAt`
+    // selected the month, the result below would be 100 rather than 14.
+    seedSeasonalHistory(store, { 2022: [100, 100], 2023: [100, 100], 2024: [100, 100] }, "09");
+    const target = store.addObservation({
+      propertyKey: PROPERTY_KEYS.turbidity,
+      featureId: FEATURE_ID,
+      phenomenonTime: "2025-08-20T00:00:00Z",
+      value: HIGH_VALUE,
+    });
+
+    const result = await runV1_1(store, {
+      evaluatedAt: "2027-09-30T23:59:59Z",
+      observationIds: { turbidity: target.id },
+    });
+
+    const evaluation = result.indicatorEvaluations.find(
+      (entry) => entry.indicator === "turbidity",
+    );
+    expect(evaluation?.evaluated).toBe(true);
+    if (evaluation?.evaluated !== true) return;
+    expect(evaluation.baseline.baselineValue).toBe(14);
+    expect(evaluation.baseline.periodStart).toContain("-08-");
+    expect(evaluation.baseline.periodEnd).toContain("-08-");
   });
 
   it("scores against a standard-quality seasonal baseline when same-month history exists", async () => {

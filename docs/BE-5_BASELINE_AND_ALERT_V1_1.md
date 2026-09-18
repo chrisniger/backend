@@ -26,7 +26,7 @@ V1.1 changes the **method**, not the alert or persistence model:
 | Fallback trigger | n/a | a feature/zone with **no seasonal history yet** |
 | Fallback labelling | n/a | `baseline_method = rolling_fallback`, `baseline_quality = fallback` |
 | Alerting on a fallback reading | n/a | **disabled** — a provisional deviation score is reported, but no alert is raised |
-| Baseline recalculation | every evaluation | when a calendar month closes or new backfill arrives (scheduling is DO-3) |
+| Baseline recalculation | every evaluation | decision policy: month close or new backfill; runtime scheduling/watermark integration is DO-3 |
 
 Nothing was deleted. The rolling implementation, its deviation path, the rule
 engine, duplicate protection and the persistence contract are unchanged; only
@@ -39,10 +39,10 @@ the method-selection layer above them is new.
 | Seasonal aggregation rule | **All valid same-month scene observations** across the historical span |
 | Seasonal window | Previous 3 same-calendar-month periods; the evaluation year's own month is excluded (Sept 2026 → Sept 2023 + 2024 + 2025) |
 | Seasonal span | **3 years** |
-| Minimum seasonal history | **Still unconfirmed** — explicit configuration, see §3.3 |
+| Minimum seasonal history | **6 pooled valid observations** — current configured V1.1 minimum |
 | Fallback alerting | Rolling fallback may produce a provisional deviation result, but **must not generate environmental alerts** |
 | Terminology | `baseline_method` + `baseline_quality`; "reduced confidence" removed from the V1.1 contract |
-| Recalculation | On month close or backfill affecting that month; never per observation. Scheduling is DO-3 |
+| Recalculation | Decision logic returns month close/backfill/none; runtime scheduling and watermark enforcement are DO-3 |
 
 ---
 
@@ -70,6 +70,16 @@ The policy is resolved from configuration and applied per
   so the reading is provisional rather than invisible.
 
 For Vembanad the fallback should not appear at all once backfill is complete.
+
+### 2.2 Source selection versus baseline scope
+
+The request `sourceKey` is used when selecting the current/latest observation,
+and an explicitly supplied observation must belong to that source. Historical
+baseline reads remain source-agnostic by default: the established baseline
+identity is still `property/indicator + feature/zone`, not source. The store
+contract supports an independently supplied historical source filter for a
+future reviewed decision, but BE-5 does not enable that filter by default and
+does not silently make source part of the baseline identity.
 
 ### 2.1 Quality and naming
 
@@ -100,6 +110,10 @@ no `weight`, and no `reducedConfidence` field in the V1.1 contract.
   records, `NULL`, NaN/Infinity, synthetic values and anything rejected by the
   active data-quality rule;
 - the current observation is excluded from its own baseline.
+- the evaluated observation's `phenomenon_time` anchors both the seasonal month
+  and history-query upper bound. A later request execution time is metadata and
+  cannot shift a replayed historical observation into another month or admit
+  observations that occurred after it.
 
 ---
 
@@ -131,26 +145,24 @@ An estimator that cannot resolve reports as unavailable and **never** triggers
 the fallback: `seasonal_aggregation_unresolved` remains in the contract for that
 case, but the shipped estimator never emits it.
 
-### 3.2 Minimum seasonal history — the one open decision
+### 3.2 Minimum seasonal history
 
 The 3-year span says how far back to look, **not** how much valid data must be
-found. Three years of cloud cover could leave only three usable September scenes,
-and the team has not yet confirmed whether that is enough for a trustworthy
-baseline.
+found. The current V1.1 acceptance minimum is six pooled valid observations.
 
 This is therefore explicit, overridable configuration:
 
 - `seasonal_minimum_samples` (`BE5_SEASONAL_MINIMUM_SAMPLES`);
-- default: the existing project-wide V1 minimum of **6** observations, carried
-  over rather than newly invented;
+- current configured minimum: **6** observations;
 - enforced inside the shipped estimator against the pooled observation count;
 - below the minimum, the seasonal method reports
   `insufficient_seasonal_history` — which is **not** a fallback case.
 
-Implication of the carried-over default: with 3 contributing years, the default
-requires at least 2 valid same-month scenes per year. Whether the minimum should
-be lower, higher, or counted in year-aggregates instead of observations is the
-question to put to the team lead; only this value changes.
+The estimator requires **6 pooled valid
+same-month observations in total** across the 3-year span. It does not require a
+particular per-year distribution; for example, 4 + 1 + 1 and 2 + 2 + 2 both
+clear the current default. Whether the pooled minimum should be lower or higher
+is the question to put to the team lead; only this value changes.
 
 ### 3.3 Recalculation
 
@@ -163,10 +175,11 @@ question to put to the team lead; only this value changes.
 | `backfill` | history newer than the stored baseline's computation instant arrived |
 | `none` | the stored baseline is still current — do **not** recompute |
 
-Repeated runs inside the same month with no new backfill return `none`, so the
-seasonal baseline is not recalculated for every incoming observation. Scheduling,
-storage of `computed_at`/backfill watermarks and run ownership are **DO-3** scope;
-nothing here reads a clock or triggers a run.
+Repeated decision checks inside the same month with no new backfill return
+`none`. **Seasonal recalculation decision logic is complete; runtime scheduling
+and `computed_at`/backfill-watermark orchestration are deferred to DO-3.** The
+current BE-5 evaluation path calculates from observation history when invoked;
+this helper does not itself schedule, persist or suppress an evaluation run.
 
 ---
 
@@ -229,10 +242,9 @@ narrows to the evaluated calendar month.
 
 | Open item | Where it lives now |
 |---|---|
-| **Minimum valid same-month observations for a seasonal baseline** | `BE5_SEASONAL_MINIMUM_SAMPLES` / `seasonal_minimum_samples`, defaulted to the carried-over project minimum of 6. Explicit, overridable, tested; no scientific threshold invented. |
 | Confirm the backfill finishes before launch, not during it | Operational. Not implemented here; BE-4 runs the same processing over past scenes. |
 | How the fallback and its quality surface for a zone added later | `baselineProvenance` per indicator (`method`, `quality`, `alertsEnabled`) on the run result. Presentation is BE-6 scope. |
-| Live validation of the seasonal path | Needs 3 years of Vembanad history seeded in a dev/test project; the live suite currently selects the rolling method explicitly. See `docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md`. |
+| Calendar-month coverage beyond January | Operational backfill work; January 2026 is accepted, but other calendar months are not yet backfilled or accepted. |
 
 Resolved since the first V1.1 draft: the aggregation rule, the 3-year span, the
 fallback trigger, the exclusion of the evaluation year's own month, fallback
@@ -247,10 +259,9 @@ alerting behaviour, and the method/quality naming.
 | `npm run lint` | **PASS** — 0 findings |
 | `npm run typecheck` (Node) | **PASS** |
 | `npm run typecheck:edge` (Edge/Deno) | **PASS** |
-| `npm test` | **PASS** — 271 passed, 13 skipped (57 BE-4 + 214 BE-5) |
+| `npm test` | See current verification report; opt-in live suites remain skipped without credentials |
 | Seasonal aggregation rule | **IMPLEMENTED** — all valid same-month observations across the 3-year span |
-| Backfill of 3 years of Vembanad history | **NOT DONE** — required before a pilot launch |
-| Live validation | **PENDING** — unseeded reference data + dev/test credentials |
+| January backfill and live seasonal validation | **PASS** — six pooled January observations per active indicator across 2023–2025; January 2026 evaluation accepted |
 
 Tests covering the confirmed decisions:
 
@@ -264,7 +275,7 @@ Tests covering the confirmed decisions:
 | No seasonal history selects the fallback | `be5-baseline-selection.test.ts`, `be5-alert-run.test.ts` |
 | Fallback produces a provisional score and **no alert** | `be5-alert-rules.test.ts`, `be5-baseline-selection.test.ts`, `be5-alert-run.test.ts` |
 | Thin / malformed / unresolved seasonal calculation does **not** fall back | `be5-baseline-selection.test.ts`, `be5-alert-run.test.ts` |
-| Recalculation due on month close or backfill only | `be5-seasonal-baseline.test.ts` |
+| Recalculation decision reports month close/backfill/none; DO-3 runtime integration remains deferred | `be5-seasonal-baseline.test.ts` |
 
 ---
 
@@ -279,7 +290,10 @@ Tests covering the confirmed decisions:
 - [x] Baseline-method, span and minimum-sample configuration are explicit, validated and overridable.
 - [x] Calculation, rule and persistence modules remain modular and independent.
 - [x] Missing/partial-data behaviour and duplicate protection unchanged.
-- [x] Recalculation decision is month-close/backfill based, with scheduling left to DO-3.
-- [ ] **Confirm the minimum seasonal sample count** (configurable; defaulted to the carried-over project minimum of 6).
-- [ ] 3 years of Vembanad history backfilled before launch.
-- [ ] Live validation against a dev/test project.
+- [x] Seasonal recalculation **decision logic** is month-close/backfill based.
+- [x] January real-data seasonal acceptance: six pooled observations per active indicator across all three prior years; `seasonal_monthly` selected and evaluated successfully.
+- [x] Real chlorophyll January 2026 evaluation created one Moderate alert; rerun created no duplicate.
+- [x] Rolling fallback separately live-validated; fallback alerting remains disabled.
+- [x] `valid_fraction` remains `NULL` when the Statistics API provides no total-pixel denominator; it is never fabricated.
+- [ ] Runtime scheduling and stored watermark integration — deferred to DO-3.
+- [ ] Backfill and accept other calendar months before a year-round pilot launch.

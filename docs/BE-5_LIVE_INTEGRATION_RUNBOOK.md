@@ -4,22 +4,67 @@
 **Workstream:** BE-5 — Baseline & Alert Logic
 **Migration:** `supabase/migrations/20260915120000_be5_alert_persistence.sql` (PROPOSED)
 **Contract:** `docs/BE-5_ALERT_PERSISTENCE_V1.md`
-**Prepared:** 2026-09-15 · **Updated:** 2026-09-16 (V1.1) · **Status:** prepared, unexecuted
+**Prepared:** 2026-09-15 · **Updated:** 2026-09-18 (January real-data seasonal acceptance) · **Status:** live validation complete for the listed dev/test scenarios; other calendar months remain pending
 
-This runbook is the exact procedure for applying the proposed BE-5 migration to a
-development/test Supabase project and running live BE-5 integration validation.
+This runbook records the procedure and evidence for applying the proposed BE-5
+migration to a development/test Supabase project and running live BE-5 validation.
 
-**V1.1 baseline method.** The scenarios below validate the **retained rolling
-90-day** mechanics and the alert-persistence contract, and the live suite selects
-that method explicitly as the primary method
-(`buildV1Config({ baselineMethod: "rolling_window" })`). The V1.1 **seasonal
-primary** method needs three years of same-calendar-month history, which this
-unseeded project does not have, so it is covered by the unit suites
-(`be5-seasonal-baseline.test.ts`, `be5-baseline-selection.test.ts`) rather than
-live. A seasonal live scenario becomes worthwhile once a 3-year Vembanad backfill
-exists in the dev/test project; it must seed enough valid same-month scenes to
-clear `BE5_SEASONAL_MINIMUM_SAMPLES`, which is carried over from the V1 minimum of
-6 pending confirmation. See `docs/BE-5_BASELINE_AND_ALERT_V1_1.md`.
+**V1.1 baseline method.** `seasonal_monthly` is the primary Vembanad method;
+the rolling 90-day method remains the separately validated fallback. January
+real-data acceptance used six pooled January observations for each active
+indicator across 2023–2025, evaluated real January 2026 readings, created one
+Moderate chlorophyll alert, and proved rerun duplicate protection. The current
+seasonal minimum is `BE5_SEASONAL_MINIMUM_SAMPLES=6`. Other calendar months
+remain unbackfilled and unaccepted.
+
+**Source policy.** `sourceKey` is mandatory for current/latest observation
+selection and explicit observation validation. Historical baseline reads remain
+source-agnostic by default because the accepted baseline scope is
+property/indicator + feature/zone. The implementation has an independently
+configurable historical source filter for a future reviewed decision; the live
+suite must record whether that filter was omitted (default) or deliberately
+enabled.
+
+## Prepared execution sequence — do not execute without authorization
+
+When a development/test project and credentials are explicitly authorized, use
+this sequence and record evidence after each gate:
+
+1. Select a non-production Supabase project and record its project ref. Refuse
+   to continue if the ref is production or if the remote target is ambiguous.
+2. Confirm the existing BE-2 Migration 1 `region`, `source`,
+   `feature_of_interest`, `observed_property`, `scene`, and `observation`
+   objects and required reference rows. Do not create BE-2 reference data from
+   this repository.
+3. Capture the pre-state, including the legacy `baseline_cache` row count and
+   the absence of BE-5 alert objects.
+4. Apply `20260915120000_be5_alert_persistence.sql` only to that dev/test
+   project, then verify tables, foreign keys, the unique
+   `(observation_id, rule_id)` constraint, RLS, and the intentional absence of
+   browser policies.
+5. Verify the confirmed NDTI/NDCI/NDWI keys (`ndti`, `ndci`, `ndwi`) exist in
+   the target database and configure them in the live-suite environment.
+6. Seed only the minimum isolated dev/test observations needed for each case:
+   six-plus rolling history rows for persistence scenarios, three years of
+   same-month history for the seasonal scenario, and explicit current/target
+   rows with deterministic IDs. Keep all seeded rows in a disposable,
+   documented scope.
+7. Run the repaired live integration suite with the dev/test service-role key
+   and verify first-run inserts, repeat-run deduplication, missing/insufficient
+   history, zero variance, Phase 2 exclusion, and persistence failure handling.
+8. Run the seasonal scenario described in §6 and verify pooled same-month
+   history, evaluation-year exclusion, the configured minimum, alert generation,
+   and target-time anchoring.
+9. Deploy the Edge Function only to the same dev/test project, run the smoke
+   request, repeat it, and compare the adapter result with direct PostgREST
+   results.
+10. Directly probe the database uniqueness contract with a repeated
+    `(observation_id, rule_id)` insert, verify SQLSTATE `23505`, capture all
+    evidence, and remove only the test rows. Confirm `baseline_cache` is
+    unchanged.
+
+This sequence remains prepared only. It is not evidence that the migration,
+adapter, seasonal path, or live database behavior has been validated.
 
 ---
 
@@ -46,10 +91,9 @@ clear `BE5_SEASONAL_MINIMUM_SAMPLES`, which is carried over from the V1 minimum 
 | Supabase CLI, authenticated against your account | Applying the migration |
 | Node + `npm ci` in this repository | Running the live suite |
 
-BE-5 **does not create the reference rows** and does not guess
-`observed_property.key` values. If they are not in the dev project yet, stop and
-obtain them; an unresolved key means no observation can be read for that
-indicator (the run reports it as unresolved rather than guessing).
+BE-5 **does not create the reference rows**. If the confirmed reference data is
+not present in the dev project yet, stop and have the DB owner provision it;
+the approved keys are `ndti`, `ndci`, and `ndwi`.
 
 ## 2. Capture the pre-state
 
@@ -97,14 +141,15 @@ Run the verification block at the bottom of the migration file, and confirm:
 BE-5 reads observations through the **confirmed** `observed_property.key` values:
 
 ```sql
-select key from public.observed_property
-where key in (:'ndti', :'ndci', :'ndwi');   -- the confirmed keys
+select key, name, unit, formula_ref, direction, primary_source_id, active
+from public.observed_property
+where key in ('ndti', 'ndci', 'ndwi');
 
 select id from public.feature_of_interest
 where region_id = 'vembanad' and kind = 'whole_area';
 ```
 
-Record the whole-area feature id and the three keys. Do not invent them.
+Record the whole-area feature id and verify the three approved key rows.
 
 ## 6. Run the live integration suite
 
@@ -112,18 +157,51 @@ Record the whole-area feature id and the three keys. Do not invent them.
 export BE5_LIVE_SUPABASE_URL="https://<dev-test-ref>.supabase.co"
 export BE5_LIVE_SERVICE_ROLE_KEY="<dev/test service-role key>"
 export BE5_LIVE_FEATURE_ID="<whole-area feature_of_interest id>"
-export BE5_LIVE_PROPERTY_KEY_NDTI="<confirmed turbidity key>"
-export BE5_LIVE_PROPERTY_KEY_NDCI="<confirmed chlorophyll key>"
-export BE5_LIVE_PROPERTY_KEY_NDWI="<confirmed water extent key>"
+export BE5_LIVE_PROPERTY_KEY_NDTI="ndti"
+export BE5_LIVE_PROPERTY_KEY_NDCI="ndci"
+export BE5_LIVE_PROPERTY_KEY_NDWI="ndwi"
 
 npx vitest run src/test/be5-live-integration.test.ts
 ```
 
 The suite **skips itself** when those variables are absent, so it never runs by
-accident and the ordinary `npm test` result is unaffected. It seeds only
-`observation` rows and, through BE-5, `alert_rule` / `alert` rows; it deletes the
-rows it created in `afterAll`. The service-role key is server-side only — never
-put it in browser code, a commit, or a log.
+accident and the ordinary `npm test` result is unaffected. It implements 14
+scenarios as **15 test cases** because water rise and water fall are separate
+cases. Each case uses deterministic scenario-specific observation UUIDs
+and a disjoint time window, removes residue for those exact UUIDs before seeding,
+and deletes the case's alerts/observations in `afterEach`. This keeps insufficient
+history, missing-observation and duplicate checks independent and makes reruns
+safe without deleting unrelated dev/test rows. The service-role key is
+server-side only — never put it in browser code, a commit, or a log.
+
+### Seasonal validation extension
+
+Scenarios 13–14 validate the V1.1 policy with isolated, future-dated dev/test
+fixtures. Scenario 13 pools six valid July observations across the prior three
+years, proves the evaluation-year July rows are excluded, selects
+`seasonal_monthly` at standard quality, and persists a normal alert. Scenario
+14 supplies rolling-window history but no prior-year July history, proving that
+`rolling_fallback` is selected only for genuine seasonal absence and emits no
+environmental alert. Both scenarios remove their observations and cascading
+alerts in `afterEach`.
+
+### Next: real Copernicus-backed historical-backfill readiness (not executed)
+
+Before any real-data backfill, use the personal Copernicus OAuth credentials
+only to verify readiness in `blue-sentinel-dev_TEST`:
+
+1. Confirm the Edge Function secret store holds `COPERNICUS_CLIENT_ID` and
+   `COPERNICUS_CLIENT_SECRET`; never print either value.
+2. Confirm the approved source/property mapping is `sentinel-2-l2a` with
+   `ndti`, `ndci`, and `ndwi`, and capture dev/test row counts.
+3. Select one same-calendar-month, low-cloud historical interval in each of the
+   three prior years. Record the intended dates and expected write count.
+4. Obtain explicit authorization for a **small, bounded** ingest preflight
+   before invoking BE-4. Do not start a broad or multi-year backfill from this
+   runbook.
+5. After that preflight is accepted, review the three-year coverage, usable
+   sample count, source consistency, and seasonal acceptance evidence before
+   proposing any larger historical backfill.
 
 ## 7. Edge Function smoke test (adapter parity)
 
@@ -171,7 +249,15 @@ Repeat the identical call and confirm the second response reports
 | Edge Function smoke result (first / repeat call) | |
 | `baseline_cache` row count before / after | |
 | RLS + anon read check performed | |
+| Seasonal scenario: observation IDs, sample count, period, score, alert | |
+| Source policy: current source key and historical filter state | |
 | Date / operator | |
+
+January 2026 evidence: six pooled observations per active indicator from January
+2023–2025; all three years represented; `seasonal_monthly` selected at standard
+quality. Chlorophyll produced one Moderate alert; rerun created zero alerts and
+reported the existing alert. Statistics API rows retain `valid_fraction = NULL`
+because no total-pixel denominator was supplied.
 
 ## 10. Rollback and triage
 

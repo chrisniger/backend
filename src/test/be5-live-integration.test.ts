@@ -21,7 +21,7 @@
  *   BE5_LIVE_PROPERTY_KEY_NDWI
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { runAlertEvaluation } from "../../supabase/functions/baseline-alerts/alert-run";
 import { buildV1Config } from "../../supabase/functions/baseline-alerts/config";
@@ -47,17 +47,18 @@ const serviceRoleKey = process.env.BE5_LIVE_SERVICE_ROLE_KEY;
 const featureId = process.env.BE5_LIVE_FEATURE_ID;
 
 /**
- * Confirmed `observed_property.key` values supplied by the operator. BE-5 never
- * guesses these, so the suite skips until they are provided.
+ * Confirmed Vembanad `observed_property.key` values. Environment overrides are
+ * retained only to allow an explicitly approved alternate dev/test data set.
  */
 const PROPERTY_KEYS: Partial<Record<Phase1Indicator, string>> = {
-  turbidity: process.env.BE5_LIVE_PROPERTY_KEY_NDTI,
-  chlorophyll: process.env.BE5_LIVE_PROPERTY_KEY_NDCI,
-  water_extent: process.env.BE5_LIVE_PROPERTY_KEY_NDWI,
+  turbidity: process.env.BE5_LIVE_PROPERTY_KEY_NDTI ?? "ndti",
+  chlorophyll: process.env.BE5_LIVE_PROPERTY_KEY_NDCI ?? "ndci",
+  water_extent: process.env.BE5_LIVE_PROPERTY_KEY_NDWI ?? "ndwi",
 };
 
 const REGION_KEY = process.env.BE5_LIVE_REGION ?? "vembanad";
 const SOURCE_KEY = process.env.BE5_LIVE_SOURCE ?? "sentinel-2-l2a";
+const REAL_SEASONAL_ENABLED = process.env.BE5_LIVE_REAL_SEASONAL === "1";
 
 const LIVE_READY =
   Boolean(url && serviceRoleKey && featureId) &&
@@ -95,6 +96,7 @@ class LiveAlertStore implements AlertStore {
   async findLatestObservation(query: {
     propertyKey: string;
     featureId: string;
+    sourceKey: string;
     atOrBefore: string;
   }): Promise<AlertStoreResult<ObservationRow>> {
     const { data, error } = await this.client
@@ -102,6 +104,7 @@ class LiveAlertStore implements AlertStore {
       .select(OBSERVATION_COLUMNS)
       .eq("property_key", query.propertyKey)
       .eq("feature_id", query.featureId)
+      .eq("source_id", query.sourceKey)
       .lte("phenomenon_time", query.atOrBefore)
       .order("phenomenon_time", { ascending: false })
       .limit(1)
@@ -116,6 +119,7 @@ class LiveAlertStore implements AlertStore {
     featureId: string;
     from: string;
     to: string;
+    sourceKey?: string;
   }): Promise<AlertStoreResult<ObservationRow[]>> {
     const { data, error } = await this.client
       .from("observation")
@@ -172,34 +176,63 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   // constructing the client here would throw before the skip can take effect.
   let client: SupabaseClient;
   let store: LiveAlertStore;
-  /**
-   * V1.1 note: these scenarios verify the retained rolling-window mechanics
-   * against a live database, so the rolling method is selected explicitly as the
-   * primary method. The seasonal primary method needs 3 years of same-month
-   * history and a completed backfill, which this unseeded project cannot provide,
-   * so it is covered by the unit suites instead.
-   */
+  /** Retained rolling-window scenarios use an explicit rolling primary. */
   const config = buildV1Config({ baselineMethod: "rolling_window" });
+  /** V1.1 production policy: seasonal primary with rolling fallback. */
+  const seasonalConfig = buildV1Config();
 
-  /** Every observation id this suite created, so cleanup is exact. */
-  const seededObservationIds: string[] = [];
+  /** Observation ids created by the current scenario only. */
+  let scenarioObservationIds: string[] = [];
   let baselineCacheCountBefore: number | null = null;
-  let salt = 0;
+
+  const INDICATOR_ID_PART: Record<Phase1Indicator, string> = {
+    turbidity: "01",
+    chlorophyll: "02",
+    water_extent: "03",
+  };
 
   /**
-   * Unique, recent instants.
+   * A deterministic time window dedicated to one test case.
    *
-   * The confirmed observation unique key includes `phenomenon_time`, so a
-   * per-run salt keeps this suite's rows distinct from any earlier run's while
-   * staying inside the 90-day baseline window.
+   * Each case gets its own year, keeping rolling windows disjoint even though the
+   * live project has one shared feature/property scope. The dates are deliberately
+   * in a future dev/test-only range to avoid colliding with real pilot history.
    */
-  function instant(daysAgo: number): string {
-    salt += 1;
-    return new Date(Date.now() - daysAgo * DAY_MS + salt * 1000).toISOString();
+  function scenarioEvaluatedAt(slot: number): string {
+    return new Date(Date.UTC(2080 + slot, 6, 15, 12)).toISOString();
+  }
+
+  function scenarioInstant(slot: number, daysAgo: number, sequence: number): string {
+    return new Date(
+      Date.parse(scenarioEvaluatedAt(slot)) - daysAgo * DAY_MS + sequence * 1000,
+    ).toISOString();
+  }
+
+  /** Stable UUIDs let a rerun remove residue from an interrupted earlier run. */
+  function scenarioObservationId(
+    slot: number,
+    indicator: Phase1Indicator,
+    sequence: number,
+  ): string {
+    const suffix = `${String(slot).padStart(2, "0")}${INDICATOR_ID_PART[indicator]}${String(sequence).padStart(8, "0")}`;
+    return `00000000-0000-4000-8000-${suffix}`;
+  }
+
+  async function removeScenarioRows(ids: readonly string[]): Promise<void> {
+    if (ids.length === 0) return;
+
+    const { error: alertError } = await client.from("alert").delete().in("observation_id", ids);
+    if (alertError) throw new Error(`live alert cleanup failed: ${alertError.message}`);
+
+    const { error: observationError } = await client.from("observation").delete().in("id", ids);
+    if (observationError) {
+      throw new Error(`live observation cleanup failed: ${observationError.message}`);
+    }
   }
 
   /** Seeds one daily series plus an optional current observation. */
   async function seedSeries(
+    slot: number,
     indicator: Phase1Indicator,
     values: readonly number[],
     current?: number,
@@ -208,43 +241,115 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
     if (!propertyKey) throw new Error(`no live property key for ${indicator}`);
 
     const rows = values.map((value, index) => ({
+      id: scenarioObservationId(slot, indicator, index + 1),
       property_key: propertyKey,
       feature_id: featureId,
       source_id: SOURCE_KEY,
-      phenomenon_time: instant(40 - index),
+      phenomenon_time: scenarioInstant(slot, 40 - index, index + 1),
       value,
     }));
     if (current !== undefined) {
       rows.push({
+        id: scenarioObservationId(slot, indicator, values.length + 1),
         property_key: propertyKey,
         feature_id: featureId,
         source_id: SOURCE_KEY,
-        phenomenon_time: instant(1),
+        phenomenon_time: scenarioInstant(slot, 1, values.length + 1),
         value: current,
       });
     }
 
+    const requestedIds = rows.map((row) => row.id);
+    // Exact pre-cleanup makes the case safe to rerun after an interrupted prior
+    // execution without deleting unrelated dev/test observations.
+    await removeScenarioRows(requestedIds);
+
     const { data, error } = await client.from("observation").insert(rows).select("id");
     if (error) throw new Error(`live observation seed failed: ${error.message}`);
 
-    const ids = (data ?? []).map((row) => String(row.id));
+    const insertedIds = (data ?? []).map((row) => String(row.id));
+    scenarioObservationIds.push(...requestedIds);
     // A conflict here means leftover rows from an aborted run; fail loudly.
-    if (ids.length !== rows.length) {
-      throw new Error(`expected ${rows.length} seeded observations, got ${ids.length}`);
+    if (insertedIds.length !== rows.length) {
+      throw new Error(`expected ${rows.length} seeded observations, got ${insertedIds.length}`);
     }
-    seededObservationIds.push(...ids);
 
-    const currentId = current === undefined ? null : ids[ids.length - 1];
-    return { historyIds: current === undefined ? ids : ids.slice(0, -1), currentId };
+    const currentId = current === undefined ? null : rows[rows.length - 1].id;
+    return {
+      historyIds:
+        current === undefined ? requestedIds : rows.slice(0, -1).map((row) => row.id),
+      currentId,
+    };
   }
 
-  function run(evaluatedAt: string, observationIds?: Partial<Record<Phase1Indicator, string>>) {
+  /**
+   * Seeds all valid July observations in each prior seasonal year, a current-
+   * year July distractor, and the observation to evaluate. The distractor
+   * proves that the evaluation year is excluded as a whole, not merely that
+   * the evaluated row is excluded.
+   */
+  async function seedSeasonalSeries(
+    slot: number,
+    indicator: Phase1Indicator,
+    values: readonly number[],
+    current: number,
+  ): Promise<{ currentId: string }> {
+    const propertyKey = PROPERTY_KEYS[indicator];
+    if (!propertyKey) throw new Error(`no live property key for ${indicator}`);
+
+    const evaluationYear = 2080 + slot;
+    const rows = values.map((value, index) => ({
+      id: scenarioObservationId(slot, indicator, index + 1),
+      property_key: propertyKey,
+      feature_id: featureId,
+      source_id: SOURCE_KEY,
+      phenomenon_time: new Date(Date.UTC(evaluationYear - 3 + Math.floor(index / 2), 6, 5 + (index % 2) * 5, 12)).toISOString(),
+      value,
+    }));
+    rows.push({
+      id: scenarioObservationId(slot, indicator, values.length + 1),
+      property_key: propertyKey,
+      feature_id: featureId,
+      source_id: SOURCE_KEY,
+      phenomenon_time: new Date(Date.UTC(evaluationYear, 6, 1, 12)).toISOString(),
+      value: 999,
+    });
+    const currentId = scenarioObservationId(slot, indicator, values.length + 2);
+    rows.push({
+      id: currentId,
+      property_key: propertyKey,
+      feature_id: featureId,
+      source_id: SOURCE_KEY,
+      phenomenon_time: new Date(Date.UTC(evaluationYear, 6, 14, 12)).toISOString(),
+      value: current,
+    });
+
+    const ids = rows.map((row) => row.id);
+    await removeScenarioRows(ids);
+    const { data, error } = await client.from("observation").insert(rows).select("id");
+    if (error) throw new Error(`live seasonal observation seed failed: ${error.message}`);
+    if ((data ?? []).length !== rows.length) {
+      throw new Error(`expected ${rows.length} seeded seasonal observations, got ${(data ?? []).length}`);
+    }
+    scenarioObservationIds.push(...ids);
+    return { currentId };
+  }
+
+  function run(slot: number, observationIds?: Partial<Record<Phase1Indicator, string>>) {
+    return runWithConfig(config, slot, observationIds);
+  }
+
+  function runWithConfig(
+    selectedConfig: ReturnType<typeof buildV1Config>,
+    slot: number,
+    observationIds?: Partial<Record<Phase1Indicator, string>>,
+  ) {
     return runAlertEvaluation(
-      { store, config, propertyKeys: PROPERTY_KEYS },
+      { store, config: selectedConfig, propertyKeys: PROPERTY_KEYS },
       {
         regionKey: REGION_KEY,
         sourceKey: SOURCE_KEY,
-        evaluatedAt,
+        evaluatedAt: scenarioEvaluatedAt(slot),
         ...(observationIds === undefined ? {} : { observationIds }),
       },
     );
@@ -285,23 +390,22 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
     }
   });
 
-  afterAll(async () => {
-    if (seededObservationIds.length > 0) {
-      // Alerts reference these observations with ON DELETE CASCADE; deleting
-      // them explicitly keeps the cleanup independent of that behavior.
-      await client.from("alert").delete().in("observation_id", seededObservationIds);
-      await client.from("observation").delete().in("id", seededObservationIds);
-    }
+  afterEach(async () => {
+    await removeScenarioRows(scenarioObservationIds);
+    scenarioObservationIds = [];
+  });
 
+  afterAll(async () => {
     // The legacy prototype table must be exactly as it was before the suite.
     expect(await baselineCacheCount()).toBe(baselineCacheCountBefore);
   });
 
   it("1. calculates a baseline from 6 historical observations, excluding the current one", async () => {
-    const { historyIds, currentId } = await seedSeries("turbidity", HEALTHY_SERIES, HIGH_VALUE);
+    const slot = 1;
+    const { historyIds, currentId } = await seedSeries(slot, "turbidity", HEALTHY_SERIES, HIGH_VALUE);
     expect(historyIds).toHaveLength(6);
 
-    const result = await run(new Date().toISOString());
+    const result = await run(slot, { turbidity: currentId ?? "" });
 
     expect(result.status).toBe("success");
     const evaluation = result.indicatorEvaluations.find(
@@ -324,9 +428,10 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   });
 
   it("2. persists a Moderate alert", async () => {
-    const { currentId } = await seedSeries("turbidity", HEALTHY_SERIES, MODERATE_VALUE);
+    const slot = 2;
+    const { currentId } = await seedSeries(slot, "turbidity", HEALTHY_SERIES, MODERATE_VALUE);
 
-    const result = await run(new Date().toISOString());
+    const result = await run(slot, { turbidity: currentId ?? "" });
     expect(result.alertsCreated).toBe(1);
 
     const stored = await alertsFor(currentId ?? "");
@@ -337,9 +442,10 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   });
 
   it("3. persists a High alert", async () => {
-    const { currentId } = await seedSeries("turbidity", HEALTHY_SERIES, HIGH_VALUE);
+    const slot = 3;
+    const { currentId } = await seedSeries(slot, "turbidity", HEALTHY_SERIES, HIGH_VALUE);
 
-    const result = await run(new Date().toISOString());
+    const result = await run(slot, { turbidity: currentId ?? "" });
     expect(result.alertsCreated).toBe(1);
 
     const stored = await alertsFor(currentId ?? "");
@@ -349,9 +455,10 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   });
 
   it("4. lets High outrank Moderate — exactly one alert for the observation", async () => {
-    const { currentId } = await seedSeries("turbidity", HEALTHY_SERIES, HIGH_VALUE);
+    const slot = 4;
+    const { currentId } = await seedSeries(slot, "turbidity", HEALTHY_SERIES, HIGH_VALUE);
 
-    const result = await run(new Date().toISOString());
+    const result = await run(slot, { turbidity: currentId ?? "" });
 
     expect(result.alerts).toHaveLength(1);
     expect(result.alerts[0].severity).toBe("high");
@@ -367,11 +474,13 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   });
 
   it("5. creates no duplicate alert when the evaluation is repeated", async () => {
-    const { currentId } = await seedSeries("turbidity", HEALTHY_SERIES, HIGH_VALUE);
+    const slot = 5;
+    const { currentId } = await seedSeries(slot, "turbidity", HEALTHY_SERIES, HIGH_VALUE);
+    const observationIds = { turbidity: currentId ?? "" };
 
-    const first = await run(new Date().toISOString());
-    const second = await run(new Date().toISOString());
-    const third = await run(new Date().toISOString());
+    const first = await run(slot, observationIds);
+    const second = await run(slot, observationIds);
+    const third = await run(slot, observationIds);
 
     expect(first.alertsCreated).toBe(1);
     expect(second.alertsCreated).toBe(0);
@@ -383,9 +492,10 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   });
 
   it("6a. runs water_extent end to end and treats a rise as adverse", async () => {
-    const { currentId } = await seedSeries("water_extent", HEALTHY_SERIES, HIGH_VALUE);
+    const slot = 6;
+    const { currentId } = await seedSeries(slot, "water_extent", HEALTHY_SERIES, HIGH_VALUE);
 
-    const result = await run(new Date().toISOString());
+    const result = await run(slot, { water_extent: currentId ?? "" });
 
     const evaluation = result.indicatorEvaluations.find(
       (entry) => entry.indicator === "water_extent",
@@ -403,9 +513,10 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   });
 
   it("6b. creates no water_extent alert for a fall of the same magnitude", async () => {
-    const { currentId } = await seedSeries("water_extent", HEALTHY_SERIES, BELOW_MEAN_VALUE);
+    const slot = 7;
+    const { currentId } = await seedSeries(slot, "water_extent", HEALTHY_SERIES, BELOW_MEAN_VALUE);
 
-    const result = await run(new Date().toISOString());
+    const result = await run(slot, { water_extent: currentId ?? "" });
 
     const evaluation = result.indicatorEvaluations.find(
       (entry) => entry.indicator === "water_extent",
@@ -418,9 +529,10 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   });
 
   it("7. reports insufficient_history and writes no alert", async () => {
-    const { currentId } = await seedSeries("turbidity", [10, 12, 14, 16, 18], HIGH_VALUE);
+    const slot = 8;
+    const { currentId } = await seedSeries(slot, "turbidity", [10, 12, 14, 16, 18], HIGH_VALUE);
 
-    const result = await run(new Date().toISOString());
+    const result = await run(slot, { turbidity: currentId ?? "" });
 
     expect(result.alertsCreated).toBe(0);
     const evaluation = result.indicatorEvaluations.find(
@@ -433,9 +545,10 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   });
 
   it("8. reports zero_variance and writes no alert", async () => {
-    const { currentId } = await seedSeries("turbidity", [14, 14, 14, 14, 14, 14], HIGH_VALUE);
+    const slot = 9;
+    const { currentId } = await seedSeries(slot, "turbidity", [14, 14, 14, 14, 14, 14], HIGH_VALUE);
 
-    const result = await run(new Date().toISOString());
+    const result = await run(slot, { turbidity: currentId ?? "" });
 
     expect(result.alertsCreated).toBe(0);
     const evaluation = result.indicatorEvaluations.find(
@@ -450,9 +563,20 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   it("9. reports missing_observation without inventing a reading", async () => {
     // Only chlorophyll has data, as happens when a cloudy scene yields nothing
     // for one indicator while another is usable.
-    await seedSeries("chlorophyll", HEALTHY_SERIES, HIGH_VALUE);
+    const slot = 10;
+    const { currentId: chlorophyllId } = await seedSeries(
+      slot,
+      "chlorophyll",
+      HEALTHY_SERIES,
+      HIGH_VALUE,
+    );
 
-    const result = await run(new Date().toISOString());
+    const result = await run(slot, {
+      // An explicit absent id prevents any unrelated turbidity row already in
+      // the dev project from being selected as this scenario's current reading.
+      turbidity: scenarioObservationId(slot, "turbidity", 999),
+      chlorophyll: chlorophyllId ?? "",
+    });
 
     const turbidity = result.indicatorEvaluations.find(
       (entry) => entry.indicator === "turbidity",
@@ -465,8 +589,9 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   });
 
   it("10. keeps Phase 2 indicators disabled at the database level", async () => {
-    await seedSeries("turbidity", HEALTHY_SERIES, HIGH_VALUE);
-    await run(new Date().toISOString());
+    const slot = 11;
+    const { currentId } = await seedSeries(slot, "turbidity", HEALTHY_SERIES, HIGH_VALUE);
+    await run(slot, { turbidity: currentId ?? "" });
 
     expect(config.phase2.map((entry) => entry.indicator)).toEqual([...PHASE2_INDICATORS]);
     expect(config.phase2.every((entry) => entry.enabled === false)).toBe(true);
@@ -480,7 +605,8 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   });
 
   it("11. reports a persistence failure instead of a clean pass", async () => {
-    const { currentId } = await seedSeries("turbidity", HEALTHY_SERIES, HIGH_VALUE);
+    const slot = 12;
+    const { currentId } = await seedSeries(slot, "turbidity", HEALTHY_SERIES, HIGH_VALUE);
 
     // Injected failure at the persistence boundary; everything else is live.
     // Delegated explicitly because a spread would not copy the class methods.
@@ -496,7 +622,12 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
 
     const result = await runAlertEvaluation(
       { store: failingStore, config, propertyKeys: PROPERTY_KEYS },
-      { regionKey: REGION_KEY, sourceKey: SOURCE_KEY, evaluatedAt: new Date().toISOString() },
+      {
+        regionKey: REGION_KEY,
+        sourceKey: SOURCE_KEY,
+        evaluatedAt: scenarioEvaluatedAt(slot),
+        observationIds: { turbidity: currentId ?? "" },
+      },
     );
 
     expect(result.status).toBe("failed");
@@ -507,8 +638,9 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
   });
 
   it("12. is rejected by the database when the same alert is inserted twice", async () => {
-    const { currentId } = await seedSeries("turbidity", HEALTHY_SERIES, HIGH_VALUE);
-    await run(new Date().toISOString());
+    const slot = 13;
+    const { currentId } = await seedSeries(slot, "turbidity", HEALTHY_SERIES, HIGH_VALUE);
+    await run(slot, { turbidity: currentId ?? "" });
 
     const { data: existing, error: readError } = await client
       .from("alert")
@@ -522,5 +654,91 @@ describe.skipIf(!LIVE_READY)("BE-5 live integration (dev/test database)", () => 
     const { error } = await client.from("alert").insert(existing);
     expect(error).not.toBeNull();
     expect(error?.code).toBe("23505");
+  });
+
+  it("13. pools three prior same-month years with seasonal_monthly primary and alerts", async () => {
+    const slot = 14;
+    const { currentId } = await seedSeasonalSeries(slot, "turbidity", HEALTHY_SERIES, HIGH_VALUE);
+
+    const result = await runWithConfig(seasonalConfig, slot, { turbidity: currentId });
+    expect(result.status).toBe("success");
+    expect(result.baselineMethod).toBe("seasonal_monthly");
+
+    const evaluation = result.indicatorEvaluations.find((entry) => entry.indicator === "turbidity");
+    expect(evaluation?.evaluated).toBe(true);
+    if (evaluation?.evaluated !== true) return;
+    expect(evaluation.baseline.method).toBe("seasonal_monthly");
+    expect(evaluation.baseline.quality).toBe("standard");
+    // Six prior-July rows are pooled. The current-year July distractor (999)
+    // and the current observation are both excluded by the seasonal year scope.
+    expect(evaluation.baseline.sampleCount).toBe(6);
+    expect(evaluation.baseline.baselineValue).toBeCloseTo(SERIES_MEAN, 10);
+    expect(result.alertsCreated).toBe(1);
+    expect(await alertsFor(currentId)).toHaveLength(1);
+  });
+
+  it("14. uses rolling_fallback only for absent seasonal history and suppresses alerts", async () => {
+    const slot = 15;
+    // These six rows are within the rolling window, but none falls in July of
+    // the three prior years. Seasonal history is genuinely absent.
+    const { currentId } = await seedSeries(slot, "turbidity", HEALTHY_SERIES, HIGH_VALUE);
+
+    const result = await runWithConfig(seasonalConfig, slot, { turbidity: currentId ?? "" });
+    expect(result.status).toBe("success");
+    // This is the configured primary policy; the per-indicator provenance
+    // below records the method actually selected for this reading.
+    expect(result.baselineMethod).toBe("seasonal_monthly");
+
+    const evaluation = result.indicatorEvaluations.find((entry) => entry.indicator === "turbidity");
+    expect(evaluation?.evaluated).toBe(true);
+    if (evaluation?.evaluated !== true) return;
+    expect(evaluation.baseline.method).toBe("rolling_window");
+    expect(evaluation.baseline.quality).toBe("fallback");
+    expect(evaluation.reportedMethod).toBe("rolling_fallback");
+    expect(evaluation.alertsEnabled).toBe(false);
+    expect(result.alertsCreated).toBe(0);
+    expect(await alertsFor(currentId ?? "")).toHaveLength(0);
+  });
+
+  it.skipIf(!REAL_SEASONAL_ENABLED)("15. evaluates the real January 2026 observations with pooled seasonal history", async () => {
+    const request = {
+      regionKey: REGION_KEY,
+      sourceKey: SOURCE_KEY,
+      // Keeps latest-observation selection anchored after the bounded January
+      // 2026 ingest and before any later calendar month can participate.
+      evaluatedAt: "2026-01-31T23:59:59.000Z",
+    };
+    const first = await runAlertEvaluation(
+      { store, config: seasonalConfig, propertyKeys: PROPERTY_KEYS },
+      request,
+    );
+    expect(first.status).toBe("success");
+    expect(first.baselineMethod).toBe("seasonal_monthly");
+
+    for (const indicator of PHASE1_INDICATORS) {
+      const evaluation = first.indicatorEvaluations.find((entry) => entry.indicator === indicator);
+      expect(evaluation?.evaluated).toBe(true);
+      if (evaluation?.evaluated !== true) continue;
+      expect(evaluation.baseline.method).toBe("seasonal_monthly");
+      expect(evaluation.baseline.quality).toBe("standard");
+      expect(evaluation.baseline.sampleCount).toBeGreaterThanOrEqual(6);
+      expect(Number.isFinite(evaluation.baseline.baselineValue)).toBe(true);
+      expect(Number.isFinite(evaluation.baseline.standardDeviation)).toBe(true);
+      expect(Number.isFinite(evaluation.deviationScore)).toBe(true);
+      expect(evaluation.alertsEnabled).toBe(true);
+    }
+
+    const second = await runAlertEvaluation(
+      { store, config: seasonalConfig, propertyKeys: PROPERTY_KEYS },
+      request,
+    );
+    expect(second.status).toBe("success");
+    expect(second.alertsCreated).toBe(0);
+    console.info("[BE-5 real January seasonal acceptance]", {
+      firstAlertsCreated: first.alertsCreated,
+      secondAlertsCreated: second.alertsCreated,
+      secondAlertsAlreadyPresent: second.alertsAlreadyPresent,
+      evaluations: first.indicatorEvaluations,
+    });
   });
 });

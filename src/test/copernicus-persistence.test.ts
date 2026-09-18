@@ -99,14 +99,13 @@ class CapturingAdapter extends SupabasePersistenceAdapter {
 }
 
 /**
- * The confirmed `observed_property.key` values have not been published by
- * BE-2. Tests therefore use clearly synthetic placeholders rather than
- * implying the production seed values.
+ * Confirmed Phase 1 `observed_property.key` values used by the Vembanad
+ * reference data.
  */
 const TEST_PROPERTY_KEYS = {
-  ndti: "test-property-ndti",
-  ndci: "test-property-ndci",
-  ndwi: "test-property-ndwi",
+  ndti: "ndti",
+  ndci: "ndci",
+  ndwi: "ndwi",
 };
 
 function usableResponse() {
@@ -246,7 +245,7 @@ describe("BE-4 observation persistence", () => {
     expect(store.observationRowCount).toBe(3);
 
     expect(store.insertedObservations[0]).toEqual({
-      property_key: "test-property-ndti",
+      property_key: "ndti",
       feature_id: "feature-whole-area-1",
       source_id: "sentinel-2-l2a",
       scene_id: "scene-1",
@@ -260,9 +259,9 @@ describe("BE-4 observation persistence", () => {
     });
 
     expect(store.insertedObservations.map((row) => row.property_key)).toEqual([
-      "test-property-ndti",
-      "test-property-ndci",
-      "test-property-ndwi",
+      "ndti",
+      "ndci",
+      "ndwi",
     ]);
     expect(store.insertedObservations.map((row) => row.value)).toEqual([0.2, 0.1, 0.4]);
     expect(adapter.summaries[0]).toEqual({
@@ -367,7 +366,7 @@ describe("BE-4 unresolved observed_property keys", () => {
     expect(result.status).toBe("partial");
     expect(result).toMatchObject({ unresolvedIndicators: ["ndci", "ndwi"] });
     expect(store.observationRowCount).toBe(1);
-    expect(store.insertedObservations[0].property_key).toBe("test-property-ndti");
+    expect(store.insertedObservations[0].property_key).toBe("ndti");
     expect(adapter.summaries[0]).toEqual({
       recordsCreated: 1,
       duplicatesSkipped: 0,

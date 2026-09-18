@@ -3,8 +3,8 @@
 **Project:** Blue Sentinel / Maritime Intelligence Platform
 **Pilot:** Vembanad Lake Phase 1
 **Workstream:** BE-4 — Automatic Satellite Data Pipeline
-**Last updated:** 2026-09-14
-**Status:** Migration 1 definitions confirmed by the BE-2 owner. Scene and observation persistence implemented against them. Two items remain unresolved (see §7).
+**Last updated:** 2026-09-18
+**Status:** Migration 1 definitions and Phase 1 reference data confirmed. Scene and observation persistence is implemented against them. Only the no-data/run-status representation remains unresolved (see §7).
 
 This document records the authoritative database contract for BE-4. The definitions below are the source of truth supplied by the BE-2 owner. BE-4 does not redesign them, and no competing table, enum, status column, or duplicate-key strategy has been introduced.
 
@@ -67,7 +67,15 @@ BE-2 supplied full DDL for `scene` and `observation` only. The following columns
 |---|---|---|
 | `region_id` | `vembanad` | `scene.region_id`, feature lookup, ingestion request region |
 | `source_id` | `sentinel-2-l2a` | `scene.source_id`, `observation.source_id` |
-| whole-area feature | resolved by query (below) | `observation.feature_id` |
+| whole-area feature | exists for `vembanad`; resolved by query (below) | `observation.feature_id` |
+
+### Confirmed active `observed_property` reference data
+
+| `key` | Indicator | `unit` | `formula_ref` | `direction` | `primary_source_id` | `active` |
+|---|---|---|---|---:|---|---|
+| `ndti` | Turbidity | `index` | `NDTI` | `1` | `sentinel-2-l2a` | `true` |
+| `ndci` | Chlorophyll | `index` | `NDCI` | `1` | `sentinel-2-l2a` | `true` |
+| `ndwi` | Water_Extent | `index` | `NDWI` | `1` | `sentinel-2-l2a` | `true` |
 
 ```sql
 SELECT id
@@ -84,7 +92,7 @@ The pipeline produces `DomainObservation` values (one per Phase 1 indicator per 
 
 | Domain field | `observation` column | Notes |
 |---|---|---|
-| `indicator` | `property_key` | Requires the confirmed `observed_property.key` (unresolved, §7) |
+| `indicator` | `property_key` | `ndti` (Turbidity), `ndci` (Chlorophyll), or `ndwi` (Water_Extent) |
 | resolved whole-area feature | `feature_id` | Query result for `vembanad` |
 | `sourceKey` | `source_id` | `sentinel-2-l2a` |
 | scene for the observation's satellite day | `scene_id` | Resolved/created via `scene` (§4) |
@@ -132,10 +140,9 @@ Migration 1 has no explicit no-data or run-status structure, and `observation.va
 
 Ingestion-run tracking stays unimplemented (`Phase 8` blocked). BE-4 deliberately does not create a run table, enum, status column, or gap-reason field, and does not read or modify `baseline_cache`.
 
-## 7. Unresolved items requiring BE-2 confirmation
+## 7. Unresolved item requiring BE-2 confirmation
 
-1. **`observed_property.key` values.** The exact keys for turbidity/NDTI, chlorophyll/NDCI, and water extent/NDWI are not confirmed. BE-4 does not guess them. `observation.property_key` is populated only from operator-supplied configuration (`BE4_OBSERVED_PROPERTY_KEY_NDTI` / `_NDCI` / `_NDWI`). Indicators without a configured key are reported as `unresolvedIndicators`, their scenes still persist, and no observation is written.
-2. **No-data / run-status representation.** BE-2 must confirm how migration 2 represents ingestion runs, no-data outcomes, and gap reasons. Until then BE-4 preserves the outcome without persisting a run row.
+1. **No-data / run-status representation.** BE-2 must confirm how migration 2 represents ingestion runs, no-data outcomes, and gap reasons. Until then BE-4 preserves the outcome without persisting a run row.
 
 ## 8. Out of scope for BE-4
 

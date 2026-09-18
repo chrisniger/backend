@@ -50,7 +50,7 @@ export interface EvaluationInput {
   readonly featureId: string;
   /** Current persisted BE-4 observations. Absent indicators are simply missing. */
   readonly currentObservations: readonly CurrentObservation[];
-  /** Evaluation instant; the baseline window is counted back from here. */
+  /** Execution instant retained as run metadata. */
   readonly evaluatedAt: string;
   readonly sink: AlertSink;
   readonly isEligible?: QualityEligibility;
@@ -103,7 +103,10 @@ function evaluateIndicator(
     config: input.config,
     indicator,
     featureId: input.featureId,
-    windowEnd: input.evaluatedAt,
+    // The baseline belongs to the observation being evaluated. In particular,
+    // replaying an explicit historical observation must use that observation's
+    // calendar month/window, not the later instant at which the replay runs.
+    windowEnd: current.observedAt,
     history: input.history,
     excludeObservationId: current.observationId,
     ...(input.isEligible === undefined ? {} : { isEligible: input.isEligible }),

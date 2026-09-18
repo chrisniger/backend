@@ -4,7 +4,7 @@
 **Pilot:** Vembanad Lake Phase 1
 **Repository:** `chrisniger/backend` (local checkout `blue-sentinel-backend`)
 **Scope:** the whole backend workspace — every workstream maintained in this repository
-**Last updated:** 2026-09-16
+**Last updated:** 2026-09-17
 
 This is the entry point for resuming backend work. It records overall state and
 points to the per-workstream detail. Read it first, then follow the links.
@@ -20,7 +20,7 @@ points to the per-workstream detail. Read it first, then follow the links.
 | `docs/BE-4_DATA_CONTRACT.md` | Authoritative confirmed Migration 1 `scene`/`observation` contract |
 | `docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md` | BE-4 live integration procedure (prepared, unexecuted) |
 | `docs/BE-5_BASELINE_AND_ALERT_V1.md` | BE-5 V1 specification — the design boundary (owner-supplied) |
-| `docs/BE-5_BASELINE_AND_ALERT_V1_1.md` | **BE-5 V1.1 addendum** — seasonal monthly primary method; rolling fallback; aggregation rule PAUSED |
+| `docs/BE-5_BASELINE_AND_ALERT_V1_1.md` | **BE-5 V1.1 addendum** — seasonal monthly primary method; rolling fallback; aggregation rule confirmed and implemented |
 | `docs/BE-5_ALERT_PERSISTENCE_V1.md` | BE-5 alert persistence contract (PROPOSED) |
 | `docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md` | BE-5 dev/test migration + validation procedure (prepared, unexecuted) |
 | `docs/PROJECT-WIDE CODE DOCUMENTATION STANDARD.md` | Code documentation standard |
@@ -31,7 +31,7 @@ BE-4 *decisions*.
 
 ## 1. Current verified baseline
 
-Re-run on 2026-09-15 in this repository. `npm run check` = lint + typecheck +
+Re-run on 2026-09-17 in this repository. `npm run check` = lint + typecheck +
 edge typecheck + tests, and exits `0`.
 
 | Check | Result |
@@ -39,7 +39,7 @@ edge typecheck + tests, and exits `0`.
 | `npm run lint` | **PASS** — 0 findings |
 | `npm run typecheck` (Node) | **PASS** |
 | `npm run typecheck:edge` (Edge/Deno) | **PASS** |
-| `npm test` | **271 passed, 13 skipped** across 14 files |
+| `npm test` | **278 passed, 13 skipped** across 14 files |
 | `npm run check` | **PASS**, exit 0 |
 | `deno task check` | **NOT RUN** — Deno/Supabase CLI is not installed in this environment |
 
@@ -55,27 +55,30 @@ edge typecheck + tests, and exits `0`.
 | BE-5 | `be5-alert-rules.test.ts` | 13 |
 | BE-5 | `be5-evaluation.test.ts` | 31 |
 | BE-5 | `be5-alert-persistence.test.ts` | 10 |
-| BE-5 | `be5-alert-run.test.ts` | 30 |
+| BE-5 | `be5-alert-run.test.ts` | 37 |
 | BE-5 | `be5-env-config.test.ts` | 32 |
 | BE-5 | `be5-seasonal-baseline.test.ts` | 32 |
 | BE-5 | `be5-baseline-method.test.ts` | 23 |
 | BE-5 | `be5-baseline-selection.test.ts` | 14 |
-| BE-5 | `be5-live-integration.test.ts` | **13 skipped** (opt-in, requires a dev/test project) |
+| BE-5 | `be5-live-integration.test.ts` | **13 skipped test cases** covering 12 documented scenarios (opt-in, requires a dev/test project) |
 
-Totals: **57 BE-4 + 214 BE-5 = 271 passing**, plus 13 prepared live scenarios.
+Totals: **57 BE-4 + 221 BE-5 = 278 passing**, plus 12 prepared live scenarios implemented as 13 opt-in test cases.
 
 ### Git state
 
 | Item | State |
 |---|---|
-| Branch | `main` |
+| Branch | `BE5_branch` |
 | `origin` | `https://github.com/chrisniger/backend.git` (fetch + push) |
-| HEAD | `c4903e7` — the only commit |
-| Working tree | **modified / untracked — nothing committed since the clone tip** |
+| HEAD | `0424d8f` — synchronized with `origin/BE5_branch`; two commits ahead of `origin/main` |
+| Working tree | **modified** — BE-5 review fixes from 2026-09-17 are intentionally uncommitted pending review |
 | Deployments | **none**. No migration applied. No Supabase project modified. No data seeded. |
 
-All BE-5 work and the documentation updates from this session are uncommitted
-and awaiting approval.
+The V1 and V1.1 implementation commits are on `BE5_branch`. The current
+observation-time anchoring, source-aware current selection, optional historical
+source filter, live-test isolation and documentation corrections remain
+uncommitted pending review. Nothing has been merged or pushed by this review
+pass.
 
 ## 2. Repository map
 
@@ -130,15 +133,15 @@ types/                          Deno runtime shim + `npm:` specifier bridge
 | Unusable/cloudy imagery → no-data, never a fabricated value | Complete |
 | Secret-safe error categories and logging | Complete |
 | Ingestion-run/status persistence | **BLOCKED** — needs BE-2 Migration 2 |
-| Live integration | **PENDING** — unseeded reference data + credentials |
+| Live integration | **PENDING** — dev/test credentials and execution still required |
 
-Blockers: production reference rows (`region`, `source`, `feature_of_interest`,
-`observed_property`), the confirmed `observed_property.key` values, and
-dev/test credentials. See `docs/handoff.md` §12.
+Blockers: dev/test credentials and execution. Reference data is confirmed:
+`region_id = vembanad`, `source_id = sentinel-2-l2a`, a Vembanad whole-area
+feature, and active properties `ndti` / `ndci` / `ndwi`. See `docs/handoff.md` §12.
 
 ### BE-5 — Baseline and alert logic
 
-**Status: implementation complete at V1.1 (seasonal aggregation rule confirmed and shipped); BE-5.6 contract complete; live validation pending.**
+**Status: functionally complete at V1.1. Rolling, seasonal-primary, fallback, alert persistence and duplicate protection are live-validated in `blue-sentinel-dev_TEST`; January is accepted.**
 
 | Task | State |
 |---|---|
@@ -147,15 +150,15 @@ dev/test credentials. See `docs/handoff.md` §12.
 | BE-5.3 Baseline calculator | Complete (now the retained rolling **fallback**) |
 | BE-5.4 Deviation-score calculator | Complete |
 | BE-5.5 Configurable rule evaluator | Complete |
-| BE-5.6 Persistent alert storage | **Contract + adapter complete and unit-tested; migration PROPOSED/UNDEPLOYED; live validation pending** |
+| BE-5.6 Persistent alert storage | **Complete and live-validated in dev/test** — rule synchronization, alert persistence and duplicate protection passed |
 | BE-5.7 Missing/partial-data handling | Complete |
 | BE-5.8 Disabled Phase 2 placeholders | Complete |
-| BE-5.9 Automated tests | Complete — 214 unit tests + 13 prepared live scenarios |
-| BE-5.10 Acceptance verification | **Unit level complete; live pending** |
+| BE-5.9 Automated tests | Complete at non-live level — 221 passing BE-5 tests; 12 live scenarios implemented as 13 isolated, opt-in test cases |
+| BE-5.10 Acceptance verification | **Complete for January** — real January 2026 seasonal evaluation passed |
 | BE-5.11 V1.1 seasonal method (primary) | Complete — 3-year same-month scope and the confirmed aggregation rule (**all valid same-month observations**) implemented and tested |
 | BE-5.12 V1.1 fallback-method plumbing | Complete — fallback only for a feature/zone with no seasonal history; reported as `rolling_fallback` / `baseline_quality=fallback`, with alerting disabled |
 | BE-5.13 V1.1 baseline-method configuration | Complete — validated and overridable (method, fallback quality, seasonal span, seasonal minimum samples) |
-| BE-5.14 V1.1 seasonal recalculation decision | Complete — month close or backfill only; scheduling remains DO-3 |
+| BE-5.14 V1.1 seasonal recalculation | **Decision logic complete; runtime scheduling and stored watermark integration deferred to DO-3** |
 
 **V1.1 baseline method (new):** the **seasonal monthly** baseline is the primary
 Vembanad method — each indicator is judged against the same calendar month in
@@ -176,13 +179,18 @@ evaluation year's own month is excluded from its own baseline. The rule lives in
 `sameMonthObservationsEstimator`; the `SeasonalEstimator` port remains open for a
 reviewed rule change.
 
-**Only open BE-5 decision:** the **minimum valid same-month observations** for a
-seasonal baseline. The 3-year span says how far back to look, not how much valid
-data must exist. It is explicit configuration (`BE5_SEASONAL_MINIMUM_SAMPLES`),
-defaulted to the carried-over project minimum of 6 rather than a newly invented
-threshold; below it the method reports `insufficient_seasonal_history` and does
-**not** fall back. With the carried-over default and 3 contributing years, at
-least 2 valid same-month scenes per year are required.
+**Current seasonal minimum:** `BE5_SEASONAL_MINIMUM_SAMPLES = 6` pooled valid
+same-month observations across the three-year span, with no per-year minimum.
+Below it the method reports `insufficient_seasonal_history` and does **not** fall
+back. January acceptance met the minimum for every active indicator.
+
+**January real-data acceptance:** BE-4 supplied six January observations each
+for `ndti`, `ndci` and `ndwi` across 2023–2025, representing all three prior
+years. The January 2026 evaluation selected `seasonal_monthly`, calculated
+normal baselines/deviations, created one Moderate chlorophyll alert, and created
+no duplicate alert on rerun. `valid_fraction` is `NULL` by design when the
+Statistics API does not supply a total-pixel denominator. Other calendar months
+remain operational backfill and acceptance work.
 
 **V1/V1.1 values now carried as configuration** (all overridable, nothing
 hard-coded in the algorithms): primary method `seasonal_monthly`, fallback
@@ -213,8 +221,8 @@ tasks recorded.
 | Category | Items |
 |---|---|
 | **Verified by automated tests** | BE-4 ingestion, persistence, idempotency, no-data handling; BE-5 rolling and seasonal scope, the confirmed same-month aggregation rule, configurable seasonal minimum samples, baseline-method policy and fallback selection, `baseline_quality` labelling and fallback alert suppression, recalculation triggers, deviation, rule bands, duplicate collapse, unavailable states, Phase 2 exclusion, alert mapping and adapter, environment configuration |
-| **Prepared, unexecuted** | `docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md`; `docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md`; `src/test/be5-live-integration.test.ts` (13 scenarios, skipped) |
-| **Blocked on external input** | Any live integration: reference rows, `observed_property.key` values, dev/test credentials |
+| **Prepared, unexecuted** | Other-calendar-month BE-4 historical backfill and seasonal acceptance; DO-3 scheduling/watermarks |
+| **Blocked on external input** | No BE-5 implementation blocker; additional calendar-month coverage is operational work |
 | **Blocked on a design decision** | BE-4 ingestion-run/status persistence (BE-2 Migration 2) |
 | **Blocked on review** | Applying `20260915120000_be5_alert_persistence.sql` to a dev/test project |
 
@@ -222,30 +230,21 @@ tasks recorded.
 
 | Input | Needed by | Blocks |
 |---|---|---|
-| Confirmed `observed_property.key` values (NDTI/NDCI/NDWI) | BE-4 config + BE-5 reads | Reading any real observation; both live runbooks |
-| Dev/test project reference + service-role credentials | Both live runbooks | All live validation |
-| Seeded `region`, `source`, `feature_of_interest`, `observed_property` rows | Both live runbooks | All live validation |
-| **Confirmed minimum valid same-month observations for a seasonal baseline** | BE-5 seasonal method | Nothing — it is configurable and defaults to the carried-over project minimum of 6 |
 | Shared database migration review | BE-5 migration | Applying the proposed migration |
 | BE-2 Migration 2 no-data/run-status design | BE-4 Phase 8 | Ingestion-run persistence |
 
 ## 6. Next actions
 
-1. **Confirm the minimum seasonal sample count** (`BE5_SEASONAL_MINIMUM_SAMPLES`,
-   currently the carried-over project minimum of 6): should the existing minimum
-   of 6 valid observations still apply to seasonal history, or should seasonal
-   history use a different minimum? The estimator already consumes the
-   configured value, so only the number changes.
-2. **Obtain the confirmed `observed_property.key` values.** Nothing live can be
-   read or written for an indicator without them, and they must not be guessed.
-3. **Take the proposed BE-5 migration through shared database migration review /
+1. **Backfill and accept the remaining calendar months** with bounded BE-4
+   windows before a year-round pilot claim.
+2. **Take the proposed BE-5 migration through shared database migration review /
    dev-test validation**, then apply it to a **development/test** project
    (`docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md` §3–§4).
-4. **Run the BE-5 live suite** (12 scenarios) and the Edge Function smoke step,
+3. **Run the BE-5 live suite** (12 scenarios implemented as 13 test cases) and the Edge Function smoke step,
    and fill in the runbook's acceptance evidence table (§6–§9).
-5. **Run the BE-4 live integration runbook** once its preconditions are met.
-6. **Run `deno task check`** in an Edge-capable environment.
-7. **Commit** the BE-5 implementation and documentation — **awaiting approval**.
+4. **Run the BE-4 live integration runbook** once dev/test credentials are available.
+5. **Run `deno task check`** in an Edge-capable environment.
+6. **Review and commit** the current BE-5 fixes. Do not merge or push until approval.
 
 ## 7. Environment configuration
 
@@ -267,6 +266,23 @@ silently falling back, so an operator typo cannot quietly run the pilot on
 numbers nobody chose.
 
 ## 8. Change log
+
+### 2026-09-17 — BE-5 review fixes
+
+- Anchored history reads, rolling windows and seasonal month selection to the
+  target observation's `phenomenon_time`; `evaluatedAt` remains execution
+  metadata and the cutoff used only to find a latest observation.
+- Added regression coverage for an August 2025 historical observation, exclusion
+  of later observations and immunity to a later request execution month.
+- Isolated the 12 live scenarios (13 test cases) with deterministic per-case UUIDs,
+  disjoint windows, exact pre-cleanup and `afterEach` cleanup.
+- Clarified that seasonal recalculation decision logic is complete while runtime
+  scheduling and stored watermark integration remain DO-3 work.
+- Reconciled branch/commit status, pooled-minimum wording, persistence columns,
+  Definition of Done state and live-suite counts across the documentation.
+
+Verification: `npm run check` — 278 passed, 13 skipped, lint 0 findings, both
+Node and Edge typechecks pass. Live Supabase cases remain opt-in and unexecuted.
 
 ### 2026-09-16 — BE-5 V1.1 seasonal baseline method (confirmed rule)
 
@@ -301,7 +317,7 @@ numbers nobody chose.
   fixtures. Rolling scenarios now select the rolling method explicitly.
 - Added `docs/BE-5_BASELINE_AND_ALERT_V1_1.md` and documented the open item.
 
-Verification: `npm run check` — 271 passed, 13 skipped, lint 0 findings, both
+Verification at that checkpoint: `npm run check` — 271 passed, 13 skipped, lint 0 findings, both
 Node and Edge typechecks pass.
 
 ### 2026-09-15 — BE-5 implementation and persistence contract
@@ -316,7 +332,8 @@ Node and Edge typechecks pass.
 - Added the BE-5.6 persistence contract, the proposed migration, the
   Supabase alert adapter, the observation-loading run, the Edge entrypoint and
   environment configuration.
-- Added 126 BE-5 unit tests and 13 prepared live scenarios.
+- Added 126 BE-5 unit tests and 12 prepared live scenarios implemented as 13
+  test cases.
 - Added `docs/backend_handoff.md`, `docs/BE-5_ALERT_PERSISTENCE_V1.md`,
   `docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md`.
 

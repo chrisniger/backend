@@ -33,16 +33,21 @@ const DEFAULT_LOOKBACK_DAYS = 30;
 const DEFAULT_MAX_CLOUD_COVERAGE = 30;
 
 /**
- * Environment variables holding the confirmed `observed_property.key` values.
- * They are deliberately unset by default: BE-2 has not yet published these
- * keys, and a guessed foreign key would silently misattribute observations.
- * Until they are supplied, matching observations are not written; they are
- * reported back as `unresolvedIndicators` so the gap is visible.
+ * Confirmed `observed_property.key` values for the active Phase 1 indicators.
+ * Environment values may override these non-secret reference-data defaults for
+ * an explicitly different approved database, while the shipped Vembanad
+ * configuration remains directly usable.
  */
 const OBSERVED_PROPERTY_KEY_ENV: Record<Phase1Indicator, string> = {
   ndti: "BE4_OBSERVED_PROPERTY_KEY_NDTI",
   ndci: "BE4_OBSERVED_PROPERTY_KEY_NDCI",
   ndwi: "BE4_OBSERVED_PROPERTY_KEY_NDWI",
+};
+
+const DEFAULT_OBSERVED_PROPERTY_KEYS: Record<Phase1Indicator, string> = {
+  ndti: "ndti",
+  ndci: "ndci",
+  ndwi: "ndwi",
 };
 
 function readObservedPropertyKeys(
@@ -51,7 +56,7 @@ function readObservedPropertyKeys(
   const keys: Partial<Record<Phase1Indicator, string>> = {};
   for (const indicator of PHASE1_INDICATORS) {
     const value = readEnv(OBSERVED_PROPERTY_KEY_ENV[indicator]);
-    if (value && value.trim().length > 0) keys[indicator] = value.trim();
+    keys[indicator] = value?.trim() || DEFAULT_OBSERVED_PROPERTY_KEYS[indicator];
   }
   return keys;
 }

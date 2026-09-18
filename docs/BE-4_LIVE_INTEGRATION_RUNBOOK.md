@@ -21,8 +21,8 @@
 |---|---|---|---|
 | P1 | Development/test Supabase project exists and is reachable. | DB owner | ☐ |
 | P2 | BE-2 Migration 1 (`scene`, `observation`, and supporting tables) applied to that project. | BE-2 / DB owner | ☐ |
-| P3 | Reference rows seeded (§2): `region`, `source`, `feature_of_interest`, `observed_property`. | DB owner | ☐ |
-| P4 | Confirmed `observed_property.key` values published by BE-2 (§3). | BE-2 | ☐ |
+| P3 | Confirmed reference rows exist in the target project (§2): `vembanad`, `sentinel-2-l2a`, its whole-area feature, and `ndti`/`ndci`/`ndwi`. | DB owner | ☐ |
+| P4 | Function configuration uses the confirmed property keys (§3). | BE-4 operator | ☐ |
 | P5 | Server-side Copernicus + Supabase credentials available (§4). | CTO / DB owner | ☐ |
 | P6 | Supabase CLI installed and authenticated against the **dev/test** project. | BE-4 operator | ☐ |
 | P7 | Backend suite green locally: `npm run check` (lint + both typechecks + 57 tests). | BE-4 operator | ☑ (verified 2026-09-15, pre-run) |
@@ -47,9 +47,10 @@ SELECT id, region_id, kind
 FROM public.feature_of_interest
 WHERE region_id = 'vembanad' AND kind = 'whole_area';
 
--- 2.4 observed_property rows for the three Phase 1 indicators
-SELECT key, name
+-- 2.4 confirmed observed_property rows for the three Phase 1 indicators
+SELECT key, name, unit, formula_ref, direction, primary_source_id, active
 FROM public.observed_property
+WHERE key IN ('ndti', 'ndci', 'ndwi')
 ORDER BY key;
 ```
 
@@ -58,7 +59,7 @@ Pass conditions:
 - [ ] `vembanad` exists in `region`.
 - [ ] `sentinel-2-l2a` exists in `source`.
 - [ ] Exactly one `whole_area` row for `vembanad`; copy its `id`: `____________________`.
-- [ ] `observed_property` contains a row for each Phase 1 indicator (turbidity/NDTI, chlorophyll/NDCI, water extent/NDWI).
+- [ ] `observed_property` contains `ndti` / Turbidity, `ndci` / Chlorophyll, and `ndwi` / Water_Extent; each is `unit = index`, its matching formula reference, `direction = 1`, `primary_source_id = sentinel-2-l2a`, and active.
 
 If any row is missing: **stop.** Report the gap to the DB owner. Do not seed it, and do not continue.
 
@@ -76,25 +77,24 @@ Record: `scene_rows = ______`, `observation_rows = ______`.
 
 ## 3. Verify the exact `observed_property.key` values
 
-1. Obtain the confirmed key strings from BE-2 (from §2.4 output — read them, do not guess).
-2. Confirm they are configured in the function environment as:
-   - `BE4_OBSERVED_PROPERTY_KEY_NDTI` → turbidity key
-   - `BE4_OBSERVED_PROPERTY_KEY_NDCI` → chlorophyll key
-   - `BE4_OBSERVED_PROPERTY_KEY_NDWI` → water extent key
+1. Confirm the target database returns the approved strings from §2.4: `ndti`, `ndci`, and `ndwi`.
+2. Confirm the function environment is aligned as:
+   - `BE4_OBSERVED_PROPERTY_KEY_NDTI=ndti`
+   - `BE4_OBSERVED_PROPERTY_KEY_NDCI=ndci`
+   - `BE4_OBSERVED_PROPERTY_KEY_NDWI=ndwi`
 3. Set/confirm them as Edge Function secrets (server-side only):
 
 ```bash
 supabase secrets set \
-  BE4_OBSERVED_PROPERTY_KEY_NDTI="<confirmed-key>" \
-  BE4_OBSERVED_PROPERTY_KEY_NDCI="<confirmed-key>" \
-  BE4_OBSERVED_PROPERTY_KEY_NDWI="<confirmed-key>" \
+  BE4_OBSERVED_PROPERTY_KEY_NDTI="ndti" \
+  BE4_OBSERVED_PROPERTY_KEY_NDCI="ndci" \
+  BE4_OBSERVED_PROPERTY_KEY_NDWI="ndwi" \
   --project-ref "$DEV_PROJECT_REF"
 ```
 
 Pass conditions:
 
 - [ ] All three env vars hold the exact confirmed keys (no placeholders, no blanks).
-- [ ] If a key is intentionally left blank, its observation must be reported as `unresolvedIndicators` and **not** written — verify that behavior in step 8.
 
 > Do **not** leave a blank key and expect an observation. Do **not** substitute a guessed key to "make it work."
 
@@ -186,8 +186,8 @@ Expected response shape (JSON body of the pipeline result):
 Pass conditions:
 
 - [ ] HTTP 200 with `status` in {`success`, `partial`, `no_data`} (a `failed` status is a stop-and-diagnose condition, not a pass).
-- [ ] For a first run over a clear window, `status = success` (or `partial` only if an indicator remains unresolved).
-- [ ] `unresolvedIndicators` is empty when all three keys are configured.
+- [ ] For a first run over a clear window, `status = success`.
+- [ ] `unresolvedIndicators` is empty.
 
 ---
 
@@ -223,7 +223,7 @@ ORDER BY phenomenon_time DESC, property_key;
 
 Pass conditions:
 
-- [ ] One row per **resolved** Phase 1 indicator (and none for an indicator whose key is unresolved).
+- [ ] One row per Phase 1 indicator.
 - [ ] `property_key` exactly equals the confirmed `observed_property.key` — no guessed or default value.
 - [ ] `feature_id` equals the whole-area feature id captured in §2.3.
 - [ ] `scene_id` equals the `scene.id` from §7.

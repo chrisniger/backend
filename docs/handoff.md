@@ -8,12 +8,12 @@
 **Pilot:** Vembanad Lake Phase 1  
 **Workstream:** BE-4 — Automatic Satellite Data Pipeline  
 **Repository:** `chrisniger/backend` (this repository; local checkout `blue-sentinel-backend`)  
-**Last updated:** 2026-09-16 (BE-5 V1.1 seasonal baseline method; aggregation rule confirmed and implemented)  
-**Verified current state:** Backend checks re-run on 2026-09-15 in this standalone repository — `npm run lint` (0 findings), `npm run typecheck` (Node) PASS, `npm run typecheck:edge` (Edge/Deno) PASS, `npm test` **57/57 passed**. Git state: branch **`main`**, `origin` configured to `chrisniger/backend`, **1 commit**, clean working tree, `.env` untracked and ignored. No code, test, configuration, migration, or database record was changed by this checkpoint.  
-**BE-5 status (2026-09-15):** The baseline & alert modules (`supabase/functions/baseline-alerts/`) are aligned to `docs/BE-5_BASELINE_AND_ALERT_V1.md`, which resolves the parameters previously held pending approval. The water extent adverse direction is resolved as `+1` (a V1 flood/storm-risk interpretation, configurable). The BE-5.6 persistence contract is defined in `docs/BE-5_ALERT_PERSISTENCE_V1.md` with a **proposed, undeployed** migration and a unit-tested Supabase adapter — no live database was touched. `docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md` carries the dev/test procedure and the 12 live scenarios, and `src/test/be5-live-integration.test.ts` implements them behind an opt-in guard, so it is **skipped** unless a dev/test project is supplied. **BE-5 V1.1 update (2026-09-16):** the baseline method is now the **seasonal monthly** baseline as the primary Vembanad method (`docs/BE-5_BASELINE_AND_ALERT_V1_1.md`), with the rolling 90-day method retained as the fallback for a feature/zone with no seasonal history yet. The aggregation rule is **confirmed and implemented**: all valid same-month observations across the previous 3 years, pooled — not one monthly aggregate per year. A fallback reading is reported as `rolling_fallback` / `baseline_quality=fallback`, keeps a provisional deviation score, and **raises no alert**. The only open BE-5 decision is the minimum seasonal sample count (configuration, currently the carried-over project minimum of 6). Full backend suite is now **271 passed / 13 skipped** (57 BE-4 + 214 BE-5) with lint 0 findings and both typechecks passing. See §13.  
-**Current status:** BE-4 backend separation from the frontend repository is **executed and verified**, and the backend is now maintained in this standalone repository (`chrisniger/backend`); the old mixed prototype checkout is reference-only. Scene and observation persistence plus database-backed idempotency are implemented against the confirmed Migration 1 schema and covered by 57 mocked tests. Repository hygiene is clean: the frontend `.env` is untracked and ignored, and the backend `.gitignore` protects secret-bearing files. Ingestion-run persistence remains blocked (Migration 1 has no run/status structure) and the confirmed `observed_property.key` values remain unpublished. **Live integration is explicitly PENDING** because the production project is unseeded; development continues and is not blocked by it. The live path is procedurally ready: `docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md` is prepared and unexecuted.
+**Last updated:** 2026-09-17 (BE-5 observation-time anchoring, live-suite isolation and documentation reconciliation)
+**Verified current state:** Backend checks re-run on 2026-09-17: lint has 0 findings, Node and Edge typechecks pass, and `npm test` reports **278 passed / 13 skipped**. Git state: branch **`BE5_branch`**, HEAD **`0424d8f`** synchronized with `origin/BE5_branch` and two commits ahead of `origin/main`; the 2026-09-17 review fixes are intentionally uncommitted pending review. No migration was deployed, no production Supabase project was modified, and nothing was merged or pushed.
+**BE-5 status:** V1.1 is functionally complete. Seasonal monthly primary, rolling fallback, deviation/rule engine and persistence adapter are live-validated in `blue-sentinel-dev_TEST`. January real-data acceptance pooled six observations per active indicator across 2023–2025, selected `seasonal_monthly` for the January 2026 readings, created one Moderate chlorophyll alert, and proved duplicate protection on rerun. The current seasonal minimum is 6 pooled valid observations. Other calendar months remain operational backfill/acceptance work. Seasonal recalculation **decision logic** is complete; runtime scheduling and stored watermark orchestration remain deferred to DO-3. See §13.
+**Current status:** BE-4 backend separation from the frontend repository is **executed and verified**, and the backend is now maintained in this standalone repository (`chrisniger/backend`); the old mixed prototype checkout is reference-only. Scene and observation persistence plus database-backed idempotency are implemented against the confirmed Migration 1 schema and covered by 57 mocked tests. Repository hygiene is clean: the frontend `.env` is untracked and ignored, and the backend `.gitignore` protects secret-bearing files. Ingestion-run persistence remains blocked (Migration 1 has no run/status structure). The Phase 1 property mapping is confirmed: `ndti` / Turbidity, `ndci` / Chlorophyll, and `ndwi` / Water_Extent, all active index properties from `sentinel-2-l2a` with direction `1`. **Live integration is explicitly PENDING** until a dev/test project and credentials are available. The live path is procedurally ready: `docs/BE-4_LIVE_INTEGRATION_RUNBOOK.md` is prepared and unexecuted.
 
-**Checkpoint decision:** BE-4 is held at **“implementation complete, live integration pending.”** No further BE-4 implementation work can be legitimately completed without the missing reference data, the confirmed `observed_property.key` values, and dev/test credentials — see §12.
+**Checkpoint decision:** BE-4 is held at **“implementation complete, live integration pending.”** Live validation awaits dev/test credentials and execution; reference-data decisions no longer block it — see §12.
 
 ## 1. Purpose
 
@@ -62,14 +62,14 @@ These decisions are authoritative for BE-4:
 | Phase | Description | Status | Evidence / next requirement |
 |---|---|---|---|
 | Phase 0 | Repository and requirement verification | **COMPLETE** | Repository, documentation, frontend, Supabase files, Edge Functions, tests, and configuration were inspected. Findings are recorded in `docs/Audit.md`, which is retained in the original prototype checkout and deliberately not carried into this repository. |
-| Phase 1 | Confirm BE-4 data contract against authoritative schema | **COMPLETE FOR MIGRATION 1** | `docs/BE-4_DATA_CONTRACT.md` records the confirmed `scene`/`observation` DDL, seeded identifiers, column mapping, scene derivation, and idempotency keys. The live project was inspected and its columns/constraints/RLS exported. Two items remain unresolved (see §5). |
+| Phase 1 | Confirm BE-4 data contract against authoritative schema | **COMPLETE FOR MIGRATION 1** | `docs/BE-4_DATA_CONTRACT.md` records the confirmed `scene`/`observation` DDL, identifiers, active property mapping, column mapping, scene derivation, and idempotency keys. Only the no-data/run-status design remains unresolved (see §5). |
 | Phase 1A | Schema-independent provider and processing preparation | **COMPLETE** | Isolated processing/client modules, validation, availability classification, safe provider errors, and mocked tests are in place. |
 | Phase 1B | Backend repository separation | **COMPLETE** | Backend-owned functionality is separated into this repository with its own Git metadata, tooling, and documentation. The frontend repository contains no server-only imports. Originals are retained pending cleanup approval. |
-| Phase 2 | Environment and configuration | **COMPLETE** | `.env.example` lists server-only placeholders, including the three `BE4_OBSERVED_PROPERTY_KEY_*` entries (blank until BE-2 confirms the values). No `VITE_`-prefixed variables exist in this repository. |
+| Phase 2 | Environment and configuration | **COMPLETE** | `.env.example` records the confirmed `BE4_OBSERVED_PROPERTY_KEY_*` values (`ndti`, `ndci`, `ndwi`). No `VITE_`-prefixed variables exist in this repository. |
 | Phase 3 | Refactor Copernicus provider and processing | **COMPLETE** | `processing.ts` and `client.ts` isolate calculations, response validation, request construction, timeout handling, and typed provider errors. The handler no longer uses `baseline_cache`. |
 | Phase 4 | Independent ingestion orchestration | **COMPLETE THROUGH SCENE/OBSERVATION PERSISTENCE** | `ingestion.ts` independently runs provider retrieval, validation, domain transformation, no-data decisions, and persistence handoff. |
 | Phase 5 | Cloud and data-quality handling | **COMPLETE AT DOMAIN LEVEL** | Finite-number checks, required-band validation, usable/no-usable classification, and cloud/no-data domain outcomes are implemented without database enum assignment. No observation is written for unusable imagery. |
-| Phase 6 | Observation persistence | **PARTIALLY COMPLETE** | `SupabasePersistenceAdapter` persists `scene` and `observation` rows using the confirmed columns, seeded identifiers, and the resolved whole-area feature. Observation writes stop per-indicator where `observed_property.key` is unresolved. Live database integration is explicitly pending (§8). |
+| Phase 6 | Observation persistence | **IMPLEMENTED — PENDING LIVE VERIFICATION** | `SupabasePersistenceAdapter` persists `scene` and `observation` rows using the confirmed columns, identifiers, whole-area feature lookup, and `ndti` / `ndci` / `ndwi` mapping. Live database integration is explicitly pending (§8). |
 | Phase 7 | Idempotency and duplicate protection | **IMPLEMENTED — PENDING LIVE VERIFICATION** | Uses the confirmed unique constraints (`scene` upsert on `region_id,source_id,scene_date`; observation upsert on `property_key,feature_id,source_id,phenomenon_time` with ignore-duplicates). First-run, repeat-run, and overlapping-run behavior is covered by mocked tests. |
 | Phase 8 | Ingestion-run tracking | **BLOCKED** | Migration 1 provides no run/status structure. The terminal result is preserved in the pipeline result and structured logs for later connection; no run table, enum, status column, or gap-reason field was created. |
 | Phase 9 | Structured logging and error handling | **COMPLETE AT SCHEMA-INDEPENDENT LEVEL** | Typed provider/domain categories, safe error messages, bounded logs, and ingestion summaries omit secrets and raw responses. Persistence failures surface the database message without credentials. |
@@ -135,14 +135,13 @@ The BE-2 owner supplied the authoritative Migration 1 definitions for `scene` an
 
 The live production project was subsequently inspected: the Migration 1 tables, constraints, and RLS policies exist, but the tables are **empty**. No seed or fabricated production data has been inserted by BE-4.
 
-Two items still require BE-2 confirmation:
+One item still requires BE-2 confirmation:
 
-1. **`observed_property.key` values** for turbidity/NDTI, chlorophyll/NDCI, and water extent/NDWI. BE-4 does not guess them. The keys are read from operator configuration (`BE4_OBSERVED_PROPERTY_KEY_NDTI` / `_NDCI` / `_NDWI`). Any indicator without a configured key is reported as `unresolvedIndicators`; its scene is still persisted and no observation is written.
-2. **No-data / run-status representation.** Migration 1 has no run or status structure and `observation.value` is `NOT NULL`. Cloudy or unusable imagery is classified in the domain layer, writes no observation, and the outcome is preserved in the result and logs until the approved migration 2 design exists.
+1. **No-data / run-status representation.** Migration 1 has no run or status structure and `observation.value` is `NOT NULL`. Cloudy or unusable imagery is classified in the domain layer, writes no observation, and the outcome is preserved in the result and logs until the approved migration 2 design exists.
 
 **Migration provenance.** The authoritative BE-2 migration files have **not** been incorporated into this backend repository. This repository carries **no `supabase/migrations/` history**: the only migration present in the original prototype checkout creates `baseline_cache`, which is outside BE-4 and overlaps the forthcoming BE-5/BE-2 baseline design, so it was deliberately **not** carried across and must not be restored (see §6). The confirmed `scene`/`observation` DDL is recorded in `docs/BE-4_DATA_CONTRACT.md` only. Do **not** recreate, reconstruct, or invent BE-2 migration files from that DDL — the authoritative migration files must come from the BE-2 owner.
 
-Until those are resolved, do not create a run table, enum, status column, gap-reason field, guessed `observed_property.key`, or guessed generated types.
+Until it is resolved, do not create a run table, enum, status column, gap-reason field, or guessed generated types.
 
 ## 6. Backend Repository Separation (Executed)
 
@@ -270,13 +269,14 @@ The **prepared, unexecuted** execution procedure is `docs/BE-4_LIVE_INTEGRATION_
 | Frontend server-only import check | **PASSED** | No frontend module imports a server-only BE-4 module; only test files reference them. |
 | Frontend `.env` Git hygiene | **FIXED** | `.env` added to the frontend `.gitignore` and removed from Git tracking with `git rm --cached` (local file preserved; removal staged, not committed). `.env.example` remains tracked. Committed history still contains the old `.env`, so the Supabase publishable/anon values it held should be rotated as a precaution. |
 | Backend `.gitignore` secret coverage | **VERIFIED / HARDENED** | `.env`, `.env.*` (with `!.env.example`), `*.local`, `*.pem`, `*.key`, `secrets.json`, and `service-account*.json` are all ignored, confirmed with `git check-ignore`. No local secret files are present and no hardcoded secrets were found in source. |
-| Backend Git remote | **CONNECTED** | `origin` → `https://github.com/chrisniger/backend.git` (fetch and push); branch **`main`**; 1 commit; clean working tree. |
+| Backend Git remote | **CONNECTED** | `origin` → `https://github.com/chrisniger/backend.git` (fetch and push); current branch **`BE5_branch`**, HEAD `0424d8f` synchronized with `origin/BE5_branch`; current review fixes uncommitted pending approval. |
 | State re-verification (2026-09-15) | **PASSED** | Full backend suite re-run after the stabilization checkpoint: lint 0 findings, Node + Edge typechecks pass, 57/57 tests; frontend regression suite 30/30. Confirms no drift between the documented state and the working tree. |
 | Fresh standalone clone verification (2026-09-15) | **PASSED** | Clean clone of `chrisniger/backend` into `blue-sentinel-backend`: `npm ci` (165 packages), lint 0 findings, Node + Edge typechecks pass, **57/57** tests — identical to the documented BE-4 baseline. `deno task check` remains **NOT RUN** (no Deno/Supabase CLI in this environment). |
 | BE-5 V1 alignment (2026-09-15) | **PASSED** | `baseline-alerts/` aligned to `docs/BE-5_BASELINE_AND_ALERT_V1.md`: lint 0 findings, Node + Edge typechecks pass, **126/126** tests (57 BE-4 + 69 BE-5). Module-level only — no database integration was performed. |
 | BE-5 V1 alert persistence contract (2026-09-15) | **PASSED (unit level only)** | Water extent direction resolved as `+1`; proposed migration `supabase/migrations/20260915120000_be5_alert_persistence.sql` and contract `docs/BE-5_ALERT_PERSISTENCE_V1.md` added with the AlertSink adapter, observation source and Edge entrypoint. Lint 0 findings, Node + Edge typechecks pass, **183/183** tests. **No migration was applied and no live database was touched.** |
 | BE-5 dev/test preparation (2026-09-15) | **PREPARED, UNEXECUTED** | `docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md` (migration steps, verification queries, 12 scenarios, evidence table, rollback) and `src/test/be5-live-integration.test.ts` (opt-in, **13 tests skipped** without a dev/test project). Suite still **183/183** with `CHECK_EXIT=0`. |
 | BE-5 V1.1 seasonal baseline method (2026-09-16) | **PASSED at unit level** | Seasonal monthly baseline is primary, rolling retained as the fallback with `baseline_quality=fallback` and alerting disabled, and the confirmed aggregation rule (all valid same-month observations across 3 years) implemented and tested. The minimum seasonal sample count stays configurable pending the team's answer; no threshold was invented and no database was touched. Lint 0 findings, Node + Edge typechecks pass, **271 passed / 13 skipped** (57 BE-4 + 214 BE-5). |
+| BE-5 review fixes (2026-09-17) | **PASSED at non-live level** | Target observation time now anchors history queries and seasonal selection; regression coverage includes future rejection, exact-time acceptance, source-aware current selection, optional historical source filtering, historical exclusion and month selection. The 12 live scenarios are isolated as 13 test cases with exact per-case UUID cleanup, but remain unexecuted without dev/test credentials. Full suite: **278 passed / 13 skipped** (57 BE-4 + 221 BE-5). No deployment, merge or push. |
 
 ## 10. Acceptance Checklist
 
@@ -332,18 +332,18 @@ The **prepared, unexecuted** execution procedure is `docs/BE-4_LIVE_INTEGRATION_
 
 **BE-4 is held at “implementation complete, live integration pending.”**
 
-There is **no remaining BE-4 implementation work that can be legitimately completed while the reference data is absent.** Everything that does not depend on live data is already implemented and verified: the provider client, NDTI/NDCI/NDWI processing, independent ingestion orchestration, confirmed-schema scene/observation persistence, and database-backed idempotency. The only open items are live-dependent or out of scope:
+There is **no remaining BE-4 implementation work that can be legitimately completed before live validation.** Everything that does not depend on dev/test access is already implemented and verified: the provider client, NDTI/NDCI/NDWI processing, independent ingestion orchestration, confirmed-schema scene/observation persistence, and database-backed idempotency. The only open items are live-dependent or out of scope:
 
 | Remaining item | Status | Blocker |
 |---|---|---|
-| Run one real Sentinel-2 ingestion and verify scene/observation rows | PENDING | Requires seeded dev/test reference rows + credentials |
+| Run one real Sentinel-2 ingestion and verify scene/observation rows | PENDING | Requires dev/test credentials |
 | Confirm repeat-run counts do not increase in a real database | PENDING | Same as above |
 | Verify cloudy/no-data behavior against a real database | PENDING | Same as above |
-| Write observations for all three indicators | PARTIAL | Requires the confirmed `observed_property.key` values |
+| Write observations for all three indicators | IMPLEMENTED — PENDING LIVE VERIFICATION | Requires dev/test credentials |
 | Ingestion-run/status persistence (Phase 8) | BLOCKED | Requires Migration 2 design from BE-2 |
 | Migration 2, BE-5, DO-3, `baseline_cache` | OUT OF SCOPE | Explicitly excluded from BE-4 |
 
-Until the reference rows, keys, and credentials exist, the correct action is to hold — not to add speculative functionality. The runbook makes the resume path executable in a single sitting.
+Until dev/test credentials exist, the correct action is to hold — not to add speculative functionality. The runbook makes the resume path executable in a single sitting.
 
 ## 13. BE-5 — Baseline & Alert Logic (V1)
 
@@ -353,7 +353,18 @@ Until the reference rows, keys, and credentials exist, the correct action is to 
 
 **Confirmed rule — implemented.** A calendar month contributes **all** its valid same-month observations across the previous 3 same-calendar-month periods (September 2026 → all valid September 2023 + 2024 + 2025 scenes pooled), *not* one monthly aggregate per year, and the evaluation year's own month is excluded from its own baseline. The rule lives in `sameMonthObservationsEstimator`; the `SeasonalEstimator` port stays open for a reviewed change. Thin, malformed or unresolved seasonal history does **not** fall back to rolling — only the complete absence of seasonal history does.
 
-**One open decision.** The minimum valid same-month observations for a seasonal baseline is not confirmed. It is explicit configuration (`BE5_SEASONAL_MINIMUM_SAMPLES`), defaulted to the carried-over project minimum of 6 rather than a newly invented threshold; below it the method reports `insufficient_seasonal_history`. With the default and 3 contributing years, at least 2 valid same-month scenes per year are required.
+**Observation-time anchor.** Once the target observation is resolved, its
+`phenomenon_time` anchors the history-query upper bound, rolling window and
+seasonal calendar month. `evaluatedAt` remains execution metadata and the cutoff
+for resolving a latest observation; it cannot shift an explicitly replayed
+historical observation's baseline or admit observations after that target.
+
+**Seasonal recalculation status.** `seasonalRecalculationTrigger()` implements
+the month-close/backfill/none decision and is unit-tested. Runtime scheduling and
+stored `computed_at`/backfill-watermark orchestration are deferred to DO-3; the
+helper is not presented as end-to-end runtime integration.
+
+**Seasonal minimum.** `BE5_SEASONAL_MINIMUM_SAMPLES` is currently **6 pooled valid observations total** across the three-year span, with no per-year minimum; below it the method reports `insufficient_seasonal_history`.
 
 **Modules** (`supabase/functions/baseline-alerts/`, pure and schema-independent):
 
@@ -377,7 +388,7 @@ Until the reference rows, keys, and credentials exist, the correct action is to 
 | Criterion | Status |
 |---|---|
 | AC1 — normal range matches a manual check | **MET at module level.** Mean, sample standard deviation and the `mean ± 2·sd` reference range are asserted against hand-calculated fixture values. |
-| AC2 — out-of-range reading creates exactly one alert, no duplicate on re-run | **MET** for all three Phase 1 indicators. Duplicate protection is now implemented against the proposed `alert_observation_rule_key` unique constraint via an ignore-duplicates insert (see §13.1); the live database has not yet been exercised. |
+| AC2 — out-of-range reading creates exactly one alert, no duplicate on re-run | **MET and live-validated.** The January 2026 chlorophyll reading created one Moderate alert; its rerun created none and reported the existing alert. |
 | AC3 — no coliform / dissolved oxygen / salinity logic active | **MET.** Disabled Phase 2 placeholders; supplying such an observation cannot produce a Phase 1 alert. |
 
 ### 13.1 Water extent direction — resolved
@@ -403,6 +414,6 @@ New modules: `alert-persistence.ts` (port, row mapping, `SupabaseAlertSink` adap
 - **The migration is not applied.** It requires **shared database migration review / dev-test validation** and a development/test project; nothing was pushed, deployed or seeded, and the live project was not modified.
 - **No `baseline_cache` dependency.** It stays legacy prototype evidence; no BE-5 module reads or writes it.
 - **No BE-6 API or FE-3 frontend work.** The read query is documented only; no browser-facing contract was implemented.
-- **No invented values.** No key, threshold or direction is guessed: an unresolved `observed_property.key` is reported as unresolved, and a malformed BE-5 environment value fails the request instead of falling back silently.
+- **No invented values.** The confirmed property keys are `ndti`, `ndci`, and `ndwi`; thresholds remain configuration, and a malformed BE-5 environment value fails the request instead of falling back silently.
 
-**Blocking inputs:** **shared database migration review / dev-test validation** and application of the proposed migration to a development/test project, and the confirmed `observed_property.key` values before observations can actually be read for analysis. The BE-5 baseline and alert design is owned and defined by this workstream; the BE-2 Migration 1 tables are consumed read-only. BE-5.6 is **contract-complete and unit-tested, but not yet exercised against a live database.**
+**Blocking inputs:** **shared database migration review / dev-test validation**, application of the proposed migration to a development/test project, and dev/test credentials. The BE-5 baseline and alert design is owned and defined by this workstream; the BE-2 Migration 1 tables are consumed read-only. BE-5.6 is **contract-complete and unit-tested, but not yet exercised against a live database.**

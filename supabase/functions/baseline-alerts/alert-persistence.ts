@@ -84,6 +84,8 @@ export interface ObservationRow {
 export interface LatestObservationQuery {
   propertyKey: string;
   featureId: string;
+  /** Current-observation selection is source-aware. */
+  sourceKey: string;
   atOrBefore: string;
 }
 
@@ -92,6 +94,11 @@ export interface ObservationHistoryQuery {
   featureId: string;
   from: string;
   to: string;
+  /**
+   * Optional source filter. Omitted deliberately preserves the established
+   * BE-5 baseline scope of property/indicator + feature/zone.
+   */
+  sourceKey?: string;
 }
 
 /**

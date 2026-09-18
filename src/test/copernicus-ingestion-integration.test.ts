@@ -228,14 +228,13 @@ function jsonResponse(body: unknown, status = 200): Response {
 // ---------------------------------------------------------------------------
 
 /**
- * The confirmed `observed_property.key` values have not been published yet, so
- * tests use clearly synthetic placeholders rather than implying production
- * seed values.
+ * Confirmed Phase 1 `observed_property.key` values used by the Vembanad
+ * reference data.
  */
 const TEST_PROPERTY_KEYS: Record<Phase1Indicator, string> = {
-  ndti: "test-property-ndti",
-  ndci: "test-property-ndci",
-  ndwi: "test-property-ndwi",
+  ndti: "ndti",
+  ndci: "ndci",
+  ndwi: "ndwi",
 };
 
 function ingestionRequest(overrides: Partial<IngestionRequest> = {}): IngestionRequest {

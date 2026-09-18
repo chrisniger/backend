@@ -214,20 +214,19 @@ Deliberately **not** implemented:
 
 Live integration testing has **not** been run and remains explicitly pending.
 
-Reason: the Migration 1 tables exist in the Supabase production project, but the reference/seed rows
-required for a successful run are absent. Specifically, the runs below cannot complete until these
-exist:
+Reason: live integration has not been run. The Phase 1 reference data is now confirmed; the dev/test
+target still needs credentials and a read-only preflight verification before a run:
 
-| Missing reference record | Blocks |
+| Confirmed reference data | Required verification |
 |---|---|
 | `region` row `vembanad` | `scene.region_id` foreign key, feature lookup |
 | `source` row `sentinel-2-l2a` | `scene.source_id`, `observation.source_id` foreign keys |
-| `feature_of_interest` row for `vembanad` with `kind = 'whole_area'` | `observation.feature_id`; absent it raises `MissingFeatureOfInterestError` |
-| `observed_property` rows + confirmed `key` values | every `observation.property_key` write |
+| whole-area `feature_of_interest` for `vembanad` | `observation.feature_id` |
+| active `observed_property` rows `ndti` / `ndci` / `ndwi` | every `observation.property_key` write |
 
-This repository does **not** create or fabricate seed data, and it does not treat the missing rows as a
-reason to stop BE-4 development. Until the rows and the confirmed property keys exist, live
-verification stays pending and BE-4 behavior is proven through the mocked suite instead.
+This repository does **not** create or fabricate seed data. Live verification remains pending until a
+development/test project and credentials are supplied; BE-4 behavior is proven through the mocked suite
+in the meantime.
 
 This repository deliberately carries **no BE-2 migration files**: the authoritative
 `scene`/`observation` migration files and regenerated server-side types have not been published.
@@ -250,7 +249,7 @@ create replacement BE-2 migrations and do not modify the prototype migration.
 npm test
 ```
 
-The suite (**271 passing**, 13 skipped) runs entirely against mocks and needs no credentials, network, or database:
+The ordinary suite (**278 passing**, 13 skipped) runs without credentials, network, or a database; the 13 skipped cases are the opt-in live Supabase suite:
 
 | File | Tests | Covers |
 |---|---|---|
@@ -262,12 +261,12 @@ The suite (**271 passing**, 13 skipped) runs entirely against mocks and needs no
 | `be5-alert-rules.test.ts` | 13 | inclusive band thresholds, operators, disabled rules, fallback alert suppression, single-alert-per-indicator collapse |
 | `be5-evaluation.test.ts` | 31 | V1 configuration, per-indicator isolation, Moderate/High bands, water extent end-to-end, unavailable states, Phase 2 exclusion |
 | `be5-alert-persistence.test.ts` | 10 | proposed alert/rule column mapping, duplicate protection, adapter failures, rule sync |
-| `be5-alert-run.test.ts` | 30 | observation loading, rule sync, first alert, repeat-run dedup, bands, water extent, unavailable states, persistence failures, V1.1 method plumbing |
+| `be5-alert-run.test.ts` | 37 | observation loading, target-observation time anchoring, source selection, explicit-time validation, rule sync, first alert, repeat-run dedup, bands, water extent, unavailable states, persistence failures, V1.1 method plumbing |
 | `be5-env-config.test.ts` | 32 | V1 defaults, V1.1 method/quality/seasonal overrides, numeric/direction/rule/indicator overrides, malformed-value rejection |
 | `be5-seasonal-baseline.test.ts` | 32 | confirmed same-month aggregation, seasonal scope and exclusions, configurable minimum samples, recalculation trigger |
 | `be5-baseline-method.test.ts` | 23 | V1.1 policy resolution, self-fallback normalization, fallback selection, quality/alerting, reported method names, lookback resolution |
 | `be5-baseline-selection.test.ts` | 14 | primary/fallback routing, quality labelling, fallback alert suppression, method provenance, end-to-end method selection |
-| `be5-live-integration.test.ts` | 13 skipped | live BE-5 scenarios; opt-in only, skipped unless `BE5_LIVE_*` is set |
+| `be5-live-integration.test.ts` | 13 skipped | 12 documented live BE-5 scenarios implemented as 13 isolated test cases (water rise/fall are separate); opt-in only, skipped unless `BE5_LIVE_*` is set |
 
 The BE-4 integration suite replaces exactly two boundaries — the Copernicus provider (mocked HTTP) and the
 database (a fake implementing the `PersistenceStore` port that reproduces the confirmed unique-key
@@ -277,8 +276,8 @@ calculation, rule and run modules are real, with only the alert store and observ
 The live suite never runs by accident — it skips itself when the `BE5_LIVE_*` variables are absent. See
 [`docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md`](docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md).
 
-When the reference rows and the confirmed `observed_property.key` values exist, live integration must
-additionally verify: first-run inserts, repeat-run record counts, and RLS/service-role access. See
+Live integration must additionally verify: first-run inserts, repeat-run record counts, reference-data
+preconditions, and RLS/service-role access. See
 `docs/handoff.md`.
 
 ---
@@ -297,8 +296,8 @@ additionally verify: first-run inserts, repeat-run record counts, and RLS/servic
   **all valid observations of the same calendar month** over the previous 3 years. The 90-day rolling
   window is retained as the fallback for a zone/region with no seasonal history yet; a fallback reading
   is reported as `baseline_method=rolling_fallback` / `baseline_quality=fallback`, keeps its provisional
-  deviation score, and raises **no alert**. The minimum seasonal sample count is the one open decision
-  and stays explicit configuration.
+  deviation score, and raises **no alert**. The current seasonal minimum is six pooled valid observations;
+  January real-data acceptance passed, while other calendar months remain operational backfill work.
 - Alerts are read through the BE-6 Dashboard API, never from the browser: the `alert` tables have RLS
   enabled with no policy on purpose.
 - Scheduling is DO-3 scope.

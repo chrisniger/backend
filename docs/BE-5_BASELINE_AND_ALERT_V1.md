@@ -418,7 +418,10 @@ The live schema currently contains no:
 - baseline/alert trigger;
 - alert uniqueness constraint.
 
-`observed_property` also currently contains no seeded rows.
+The Phase 1 `observed_property` reference rows are confirmed: `ndti` / Turbidity,
+`ndci` / Chlorophyll, and `ndwi` / Water_Extent. Each uses unit `index`, its
+matching formula reference, direction `1`, primary source `sentinel-2-l2a`, and
+is active.
 
 ### V1 persistence position
 
@@ -549,26 +552,27 @@ Schema-independent BE-5 calculation/rule modules should not be rewritten simply 
 
 ## 17. Definition of Done
 
-BE-5 V1 is complete when:
+BE-5 V1 is complete when. Checked items are verified at unit/module level unless
+noted; the rolling method items remain implemented as the V1.1 fallback:
 
-- [ ] Active indicators are NDTI/turbidity, NDCI/chlorophyll and NDWI/water extent.
-- [ ] Baseline uses valid observations from the previous 90 calendar days.
-- [ ] At least six valid observations are required.
-- [ ] Baseline uses rolling mean and sample standard deviation.
-- [ ] Normal-range result matches a manual calculation.
-- [ ] Cloudy/no-data/synthetic/invalid values are excluded.
-- [ ] Deviation score follows the configured directional z-score calculation.
-- [ ] Zero variance returns an explicit unavailable state.
-- [ ] Moderate and High thresholds are configurable with V1 defaults of 2.0 and 3.0.
-- [ ] An alert-triggering observation produces exactly one alert/result for a rule.
-- [ ] Reprocessing the same observation/rule does not create a duplicate.
-- [ ] Missing current observations generate no environmental alert.
-- [ ] Coliform logic is disabled.
-- [ ] Dissolved oxygen logic is disabled.
-- [ ] Salinity logic is disabled.
-- [ ] Automated tests pass.
-- [ ] Persistent alert storage, when introduced, preserves the same duplicate-protection contract.
-- [ ] Engineering handoff is updated with acceptance evidence.
+- [x] Active indicators are NDTI/turbidity, NDCI/chlorophyll and NDWI/water extent.
+- [x] The retained rolling baseline uses valid observations from the previous 90 calendar days relative to the target observation.
+- [x] At least six valid rolling observations are required.
+- [x] The retained rolling baseline uses arithmetic mean and sample standard deviation.
+- [x] Normal-range result matches a manual calculation.
+- [x] Cloudy/no-data/synthetic/invalid values are excluded through the BE-4 input contract, numeric validation and injectable quality eligibility rule.
+- [x] Deviation score follows the configured directional z-score calculation.
+- [x] Zero variance returns an explicit unavailable state.
+- [x] Moderate and High thresholds are configurable with V1 defaults of 2.0 and 3.0.
+- [x] An alert-triggering observation produces exactly one alert/result for a rule.
+- [x] Reprocessing the same observation/rule is deduplicated by the adapter contract and proposed unique constraint.
+- [x] Missing current observations generate no environmental alert.
+- [x] Coliform logic is disabled.
+- [x] Dissolved oxygen logic is disabled.
+- [x] Salinity logic is disabled.
+- [x] Automated non-live tests pass.
+- [ ] Persistent alert storage is applied and duplicate protection is verified against a live dev/test database.
+- [x] Engineering handoff is updated with module-level acceptance evidence and the remaining live gap.
 
 ---
 
@@ -578,7 +582,10 @@ The BE-5 V1 behavior is now defined.
 
 The calculation and rule-evaluation layer can proceed independently of the final persistence shape.
 
-The following are V1 engineering defaults and must remain configurable:
+The following are the retained V1 engineering defaults for the rolling method,
+which V1.1 now uses only as the no-seasonal-history fallback. The V1.1 primary
+method and its three-year seasonal defaults are documented in
+`docs/BE-5_BASELINE_AND_ALERT_V1_1.md`. All values must remain configurable:
 
 ```text
 90-day historical window

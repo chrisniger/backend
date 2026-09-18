@@ -110,6 +110,7 @@ export class FakeAlertStore implements AlertStore {
         (row) =>
           row.property_key === query.propertyKey &&
           row.feature_id === query.featureId &&
+          row.source_id === query.sourceKey &&
           Date.parse(row.phenomenon_time) <= cutoff,
       )
       .sort((a, b) => Date.parse(b.phenomenon_time) - Date.parse(a.phenomenon_time));
@@ -130,6 +131,7 @@ export class FakeAlertStore implements AlertStore {
         (row) =>
           row.property_key === query.propertyKey &&
           row.feature_id === query.featureId &&
+          (query.sourceKey === undefined || row.source_id === query.sourceKey) &&
           Date.parse(row.phenomenon_time) >= from &&
           Date.parse(row.phenomenon_time) <= to,
       )

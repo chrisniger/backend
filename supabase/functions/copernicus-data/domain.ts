@@ -81,8 +81,8 @@ export interface IngestionSuccessResult {
   observations: DomainObservation[];
   recordsProcessed: number;
   /**
-   * Indicators that could not be persisted because BE-2 has not confirmed the
-   * matching `observed_property.key`. Empty when every observation was written.
+   * Indicators that could not be persisted because a deliberately supplied
+   * property-key mapping was incomplete. Empty when every observation was written.
    */
   unresolvedIndicators: Phase1Indicator[];
   noDataReason?: undefined;

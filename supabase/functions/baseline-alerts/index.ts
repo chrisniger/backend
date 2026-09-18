@@ -37,14 +37,20 @@ const SOURCE_KEY = "sentinel-2-l2a";
  * Environment variables holding the confirmed `observed_property.key` values.
  *
  * BE-5 indicators are named turbidity / chlorophyll / water_extent; the BE-4
- * keys are the NDTI / NDCI / NDWI properties those indicators come from. An
- * unset key means no observation can be read for that indicator, which the run
- * reports as unresolved rather than guessing a key.
+ * keys are the confirmed NDTI / NDCI / NDWI properties those indicators come
+ * from. Environment values can override the Vembanad defaults only for an
+ * explicitly approved alternative reference-data set.
  */
 const PROPERTY_KEY_ENV: Record<Phase1Indicator, string> = {
   turbidity: "BE4_OBSERVED_PROPERTY_KEY_NDTI",
   chlorophyll: "BE4_OBSERVED_PROPERTY_KEY_NDCI",
   water_extent: "BE4_OBSERVED_PROPERTY_KEY_NDWI",
+};
+
+const DEFAULT_PROPERTY_KEYS: Record<Phase1Indicator, string> = {
+  turbidity: "ndti",
+  chlorophyll: "ndci",
+  water_extent: "ndwi",
 };
 
 function readPropertyKeys(
@@ -53,7 +59,7 @@ function readPropertyKeys(
   const keys: Partial<Record<Phase1Indicator, string>> = {};
   for (const indicator of PHASE1_INDICATORS) {
     const value = readEnv(PROPERTY_KEY_ENV[indicator]);
-    if (value && value.trim().length > 0) keys[indicator] = value.trim();
+    keys[indicator] = value?.trim() || DEFAULT_PROPERTY_KEYS[indicator];
   }
   return keys;
 }
@@ -151,7 +157,12 @@ Deno.serve(async (req) => {
     );
 
     if (result.status === "failed") {
-      const status = result.failure?.category === "persistence" ? 503 : 500;
+      const status = result.failure?.category === "persistence"
+        ? 503
+        : result.failure?.reason === "future_observation" ||
+            result.failure?.reason === "observation_source_mismatch"
+          ? 400
+          : 500;
       return jsonResponse({ ...result, errorCode: result.failure?.category ?? "unknown" }, status);
     }
 

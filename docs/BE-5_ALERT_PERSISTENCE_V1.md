@@ -38,10 +38,10 @@ The live Supabase project was audited directly:
 |---|---|---|
 | 1 | **Two new tables only:** `alert_rule` and `alert`. | Minimal normalized storage for the V1 rule catalogue and the alerts that fired. No view, function, trigger or enum is required for V1. |
 | 2 | **Duplicate protection is the `alert_observation_rule_key` unique constraint on `(observation_id, rule_id)`.** | This is the existing V1 identity (§9) enforced by the database. It mirrors BE-4: an insert that ignores duplicates against a unique constraint, never an application-side "check then insert", so concurrent or repeated evaluation cannot create a second alert. |
-| 3 | **No normalized baseline table.** Baselines are calculated on demand from historical `observation` rows. | V1 recalculates the baseline on every evaluation (§4) and the 90-day window is small. A baseline table would add a cache-invalidation problem, duplicate the calculator's output, and — like the legacy prototype's `baseline_cache` — risk becoming a second source of truth. It is not demonstrably required for BE-5 V1. |
+| 3 | **No normalized baseline table.** Baselines are calculated on demand from historical `observation` rows. | The evaluation path calculates from history when invoked. V1.1 provides separate month-close/backfill decision logic; runtime scheduling and stored watermark orchestration are deferred to DO-3. A baseline table here would introduce a second source of truth and is not required by the accepted BE-5 persistence contract. |
 | 4 | **`baseline_cache` is not used, not migrated, not dropped.** | Legacy prototype evidence only. It is outside BE-5 and overlaps the forthcoming BE-2 baseline design. BE-5 has no code path that reads or writes it. |
 | 5 | **`alert_rule.id` is the configured rule identifier** (e.g. `turbidity-v1-high`), not a generated surrogate key. | `alert.rule_id` then references exactly the rule that fired with no translation table, and the rule sync is a plain idempotent upsert on `id`. |
-| 6 | **`alert_rule.indicator` stores the BE-5 indicator identity**, not `observed_property.key`. | The BE-5 indicators (turbidity / chlorophyll / water_extent) are what rules and evaluation speak. The mapping to the confirmed `observed_property.key` values is BE-4 configuration and those keys are still unpublished, so duplicating the mapping here would store an unresolved value. |
+| 6 | **`alert_rule.indicator` stores the BE-5 indicator identity**, not `observed_property.key`. | Rules and evaluation speak in turbidity / chlorophyll / water_extent. The confirmed BE-4 mapping is `ndti` / `ndci` / `ndwi`; duplicating that reference data in each rule would add no value. |
 | 7 | **The alert row snapshots the decision** (`current_value`, `baseline_value`, `deviation_score`). | An alert is point-in-time evidence. Recomputing later from a moving 90-day baseline would not reproduce the original decision. |
 | 8 | **No ingestion-run or evaluation-run table.** | Migration 1 has no run/status structure, and BE-4 already tracks that as a BE-2 Migration 2 dependency. BE-5 must not invent one. |
 | 9 | **Row-level security is enabled with no policy attached, by design.** | Secure-by-default and intentional, not a placeholder. The architecture is **BE-5 → Supabase → BE-6 Dashboard API → FE-3**, so alerts are read by the BE-6 API using the server-side service role, which bypasses RLS. FE-3 must not read the alert tables from the browser, so no authenticated/anonymous read policy is added — adding one would create exactly the browser-side database dependency the design avoids. |
@@ -60,7 +60,7 @@ The live Supabase project was audited directly:
 | `severity` | `text` NOT NULL | checked: `low`, `moderate`, `high` |
 | `enabled` | `boolean` NOT NULL default `true` | |
 | `description` | `text` | |
-| `created_at` / `updated_at` | `timestamptz` NOT NULL default `now()` | |
+| `created_at` | `timestamptz` NOT NULL default `now()` | No `updated_at`; see decision 10. |
 
 ### `public.alert`
 
@@ -107,9 +107,10 @@ the adapter must satisfy:
 that talks to PostgREST, mirroring the BE-4 `supabase-store.ts` split.
 
 **Write sequence per evaluation:** sync rule catalogue → resolve feature →
-read each enabled indicator's current observation and 90-day history → evaluate
-→ insert alerts. A repeated evaluation attempts the same inserts and the
-database returns none created.
+read each enabled indicator's current observation and method-appropriate history
+anchored to that observation's `phenomenon_time` → evaluate → insert alerts. A
+repeated evaluation attempts the same inserts and the database returns none
+created.
 
 ## 6. Read path — BE-6 Dashboard API, not the browser
 
@@ -141,18 +142,27 @@ must not be promoted to one: FE-3 consumes BE-6, never PostgREST directly.
 
 `supabase/functions/baseline-alerts/index.ts` is the HTTP boundary. Per request
 it resolves the current observation (explicit `observationIds` or the latest at
-or before `evaluatedAt`), loads the history for the configured window, applies
-the V1 baseline / deviation / rule stages, and persists at most one alert per
-observation and rule.
+or before `evaluatedAt`), then anchors the configured history window and
+seasonal month to that observation's `phenomenon_time`. `evaluatedAt` remains
+execution metadata/latest-observation cutoff and cannot shift an explicit
+historical observation's baseline. The boundary applies the baseline / deviation
+/ rule stages and persists at most one alert per observation and rule.
 
 Environment variables (all optional; unset keeps the V1 default) are listed in
 `.env.example` and `env-config.ts`. A malformed value fails the request with a
 configuration error rather than silently falling back.
 
-Observation reads use the confirmed `observed_property.key` values supplied via
-`BE4_OBSERVED_PROPERTY_KEY_NDTI` / `_NDCI` / `_NDWI`. An indicator without a
-configured key is reported as unresolved and nothing is read for it — no key is
-guessed.
+Observation reads use the confirmed `observed_property.key` mapping: NDTI /
+Turbidity → `ndti`, NDCI / Chlorophyll → `ndci`, and NDWI / Water_Extent →
+`ndwi`. The shipped BE-4/BE-5 configuration carries these values; an explicitly
+incomplete injected mapping remains fail-closed and reports the indicator as unresolved.
+
+Current/latest observation selection is source-aware and uses the BE-5 request's
+`sourceKey`. Historical baseline reads omit a source filter by default because
+the established BE-5 baseline scope is property/indicator + feature/zone. An
+independently supplied historical source filter is available for a future
+reviewed source-scope decision; enabling it is not part of the default V1.1
+behavior.
 
 ## 8. Failure behaviour
 
@@ -183,7 +193,7 @@ guessed.
 | Item | Gap |
 |---|---|
 | Migration applied to a dev/test project | Not applied anywhere yet — this is the next step, not a blocker on another workstream |
-| Live integration validation | All 11 runbook scenarios are prepared but unexecuted; unit tests are the only evidence so far |
+| Live integration validation | All 12 runbook scenarios (13 test cases because water rise/fall are separate) are prepared but unexecuted/skipped without credentials; unit tests are the only evidence so far |
 | Production adapter exercised against a real database | `supabase-alert-store.ts` is typechecked and its contract is unit-tested, but its PostgREST calls have not run against a live instance |
-| Reading observations for analysis | Confirmed `observed_property.key` values are still unpublished (BE-4 open item), so no real observation can be read for an indicator until they are supplied |
+| Reading observations for analysis | Reference-data mapping is confirmed (`ndti` / `ndci` / `ndwi`); live reads await dev/test credentials and validation |
 | BE-5.6 status | **Contract-complete, adapter-complete and unit-tested; not yet exercised against a live database.** |

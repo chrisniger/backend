@@ -58,9 +58,9 @@ begin;
 --
 -- `indicator` stores the BE-5 indicator identity (turbidity / chlorophyll /
 -- water_extent). The mapping from that identity to the confirmed
--- `observed_property.key` values stays in BE-4 configuration, because those
--- keys are not yet published; storing it here would duplicate an unresolved
--- mapping.
+-- `observed_property.key` values (ndti / ndci / ndwi) stays in BE-4
+-- configuration. Storing it here would duplicate reference data without
+-- improving the rule catalogue.
 
 create table if not exists public.alert_rule (
     id          text primary key,
