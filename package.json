@@ -1,0 +1,25 @@
+{
+  "name": "blue-sentinel-backend",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Blue Sentinel backend (Vembanad Lake Phase 1): Supabase Edge Functions and the BE-4 automatic satellite ingestion pipeline.",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint .",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck:edge": "tsc -p tsconfig.edge.json --noEmit",
+    "check": "npm run lint && npm run typecheck && npm run typecheck:edge && npm run test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.32.0",
+    "@supabase/supabase-js": "^2.100.1",
+    "@types/node": "^22.16.5",
+    "eslint": "^9.32.0",
+    "globals": "^15.15.0",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.38.0",
+    "vitest": "^3.2.4"
+  }
+}

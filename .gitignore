@@ -1,0 +1,32 @@
+node_modules/
+
+# Environment files (never commit secrets)
+.env
+.env.*
+!.env.example
+
+# Secret-bearing files / credentials (never commit)
+*.local
+*.pem
+*.key
+secrets.json
+service-account*.json
+
+# Build/test output (generated)
+coverage/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Editor / OS local files
+.DS_Store
+
+# Logs and local run/debug output (never commit)
+*.log
+logs/
+
+# Local Supabase CLI state and temporary files
+.supabase/
+
+# Live integration evidence: logs, screenshots, captures (attach out-of-band, do not commit)
+evidence/
