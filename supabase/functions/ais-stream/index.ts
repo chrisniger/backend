@@ -1,8 +1,10 @@
-// AISStream.io live vessel proxy for Vembanad Lake.
-// Opens a short-lived WebSocket subscription, aggregates PositionReports
-// in the bounding box for a few seconds, then returns a snapshot.
+import { isAuthorizedInternalRequest } from "../_shared/security.ts";
 
-import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, content-type, x-blue-sentinel-internal-job-secret",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+};
 
 // Vembanad Lake bounding box (SW → NE)
 const BBOX = {
@@ -13,6 +15,7 @@ const BBOX = {
 };
 
 const COLLECT_MS = 7000;
+const MAX_VESSELS = 100;
 
 interface LiveVessel {
   id: string;
@@ -66,11 +69,23 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
+  if (req.method !== "GET") {
+    return new Response(JSON.stringify({ error: "Method not allowed", state: "unavailable" }), {
+      status: 405,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
+  if (!isAuthorizedInternalRequest(req, Deno.env.get("BLUE_SENTINEL_INTERNAL_JOB_SECRET"))) {
+    return new Response(JSON.stringify({ error: "Unauthorized", state: "unavailable" }), {
+      status: 401,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
 
   const apiKey = Deno.env.get("AISSTREAM_API_KEY");
   if (!apiKey) {
     return new Response(
-      JSON.stringify({ error: "AISSTREAM_API_KEY not configured" }),
+      JSON.stringify({ error: "AIS service is not configured", state: "unavailable" }),
       { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   }
@@ -106,6 +121,7 @@ Deno.serve(async (req) => {
           const meta = msg.MetaData ?? {};
           const mmsi = String(meta.MMSI ?? "");
           if (!mmsi) return;
+          if (!names.has(mmsi) && names.size >= MAX_VESSELS) return;
           const name = (meta.ShipName ?? "").trim() || `Vessel ${mmsi.slice(-4)}`;
           names.set(mmsi, name);
 
@@ -131,6 +147,7 @@ Deno.serve(async (req) => {
           const type = classifyType(typeCode, name);
           const beh = inferBehavior(speed, type);
 
+          if (!vessels.has(mmsi) && vessels.size >= MAX_VESSELS) return;
           vessels.set(mmsi, {
             id: `V-${mmsi.slice(-4)}`,
             name,
@@ -161,16 +178,17 @@ Deno.serve(async (req) => {
       JSON.stringify({
         bbox: BBOX,
         collectedMs: COLLECT_MS,
-        count: list.length,
+          count: list.length,
+          state: "available",
         vessels: list,
         fetchedAt: new Date().toISOString(),
       }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
-  } catch (err) {
+  } catch {
     return new Response(
-      JSON.stringify({ error: (err as Error).message, fallback: true }),
-      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      JSON.stringify({ error: "AIS upstream service is temporarily unavailable", state: "unavailable" }),
+      { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   }
 });

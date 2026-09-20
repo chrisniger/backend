@@ -19,19 +19,17 @@
 
 import { PHASE1_INDICATORS, type Phase1Indicator } from "./domain.ts";
 import { InvalidBe5ConfigurationError, resolveV1ConfigFromEnv } from "./env-config.ts";
-import { runAlertEvaluation, type AlertRunRequest } from "./alert-run.ts";
+import { runAlertEvaluation } from "./alert-run.ts";
 import { createSupabaseAlertStore } from "./supabase-alert-store.ts";
+import { isAuthorizedInternalRequest, readBoundedJson } from "../_shared/security.ts";
+import { parseAlertRunRequest } from "./request-validation.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
+    "authorization, x-blue-sentinel-internal-job-secret, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-
-// Confirmed seeded identifiers from BE-2 Migration 1.
-const REGION_KEY = "vembanad";
-const SOURCE_KEY = "sentinel-2-l2a";
 
 /**
  * Environment variables holding the confirmed `observed_property.key` values.
@@ -71,60 +69,15 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function isPhase1Indicator(value: string): value is Phase1Indicator {
-  return (PHASE1_INDICATORS as readonly string[]).includes(value);
-}
-
-function parseRequest(body: unknown): AlertRunRequest {
-  const request: AlertRunRequest = {
-    regionKey: REGION_KEY,
-    sourceKey: SOURCE_KEY,
-    evaluatedAt: new Date().toISOString(),
-  };
-
-  if (!isRecord(body)) return request;
-
-  if (typeof body.regionKey === "string" && body.regionKey.length > 0) {
-    request.regionKey = body.regionKey;
-  }
-  if (typeof body.sourceKey === "string" && body.sourceKey.length > 0) {
-    request.sourceKey = body.sourceKey;
-  }
-
-  if (body.evaluatedAt !== undefined) {
-    if (typeof body.evaluatedAt !== "string" || Number.isNaN(Date.parse(body.evaluatedAt))) {
-      throw new Error("evaluatedAt must be an ISO-8601 instant");
-    }
-    request.evaluatedAt = new Date(body.evaluatedAt).toISOString();
-  }
-
-  if (body.observationIds !== undefined) {
-    if (!isRecord(body.observationIds)) {
-      throw new Error("observationIds must be an object keyed by indicator");
-    }
-    const observationIds: Partial<Record<Phase1Indicator, string>> = {};
-    for (const [key, value] of Object.entries(body.observationIds)) {
-      if (!isPhase1Indicator(key)) {
-        throw new Error(`observationIds names an unsupported indicator '${key}'`);
-      }
-      if (typeof value !== "string" || value.length === 0) {
-        throw new Error(`observationIds.${key} must be a non-empty observation id`);
-      }
-      observationIds[key] = value;
-    }
-    request.observationIds = observationIds;
-  }
-
-  return request;
-}
-
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   if (req.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
+
+  // Evaluation can create alerts through the service role, so it is available
+  // only to the scheduler or an administrator holding the server-side secret.
+  if (!isAuthorizedInternalRequest(req, Deno.env.get("BLUE_SENTINEL_INTERNAL_JOB_SECRET"))) {
+    return jsonResponse({ error: "Unauthorized", errorCode: "unauthorized" }, 401);
+  }
 
   try {
     const url = Deno.env.get("SUPABASE_URL");
@@ -136,14 +89,8 @@ Deno.serve(async (req) => {
       );
     }
 
-    let body: unknown = {};
-    try {
-      body = await req.json();
-    } catch {
-      body = {};
-    }
-
-    const request = parseRequest(body);
+    const body = await readBoundedJson(req);
+    const request = parseAlertRunRequest(body);
     const config = resolveV1ConfigFromEnv((name) => Deno.env.get(name));
     const store = createSupabaseAlertStore(url, serviceRoleKey);
 
@@ -160,7 +107,7 @@ Deno.serve(async (req) => {
       const status = result.failure?.category === "persistence"
         ? 503
         : result.failure?.reason === "future_observation" ||
-            result.failure?.reason === "observation_source_mismatch"
+            result.failure?.reason === "observation_scope_mismatch"
           ? 400
           : 500;
       return jsonResponse({ ...result, errorCode: result.failure?.category ?? "unknown" }, status);

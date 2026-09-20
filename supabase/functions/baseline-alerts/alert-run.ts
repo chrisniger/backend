@@ -86,7 +86,7 @@ export interface AlertRunRequest {
 export interface AlertRunFailure {
   category: "configuration" | "persistence";
   message: string;
-  reason?: "future_observation" | "observation_source_mismatch";
+  reason?: "future_observation" | "observation_scope_mismatch";
 }
 
 export interface AlertRunResult {
@@ -386,18 +386,17 @@ async function resolveCurrentObservation(
     if (byId.error) {
       return { data: null, error: { message: `observation lookup failed: ${byId.error.message}` } as ResolutionError };
     }
-    // An explicitly requested observation belonging to another indicator or
-    // feature/source is not this indicator's reading.
+    // Explicit ids are an administrative replay facility, not a way to cross
+    // indicator, feature, or source boundaries.
     if (byId.data &&
-      (byId.data.property_key !== scope.propertyKey || byId.data.feature_id !== scope.featureId)) {
-      return { data: null, error: null };
-    }
-    if (byId.data && byId.data.source_id !== request.sourceKey) {
+      (byId.data.property_key !== scope.propertyKey ||
+        byId.data.feature_id !== scope.featureId ||
+        byId.data.source_id !== request.sourceKey)) {
       return {
         data: null,
         error: {
           message: `observation ${explicitId} does not match the requested indicator, feature, or source`,
-          reason: "observation_source_mismatch",
+          reason: "observation_scope_mismatch",
         } as ResolutionError,
       };
     }

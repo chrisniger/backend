@@ -1,12 +1,7 @@
--- ===========================================================================
--- BE-5 V1 alert persistence — PROPOSED MIGRATION, NOT DEPLOYED
--- ===========================================================================
---
--- Workstream : BE-5 — Baseline & Alert Logic
--- Status     : PROPOSED for review. This file has NOT been applied to any
---              Supabase project (production or development).
--- Authority  : docs/BE-5_BASELINE_AND_ALERT_V1.md §8, §9, §12, §13
--- Contract   : docs/BE-5_ALERT_PERSISTENCE_V1.md
+-- BE-5 V1 alert persistence.
+-- This repository carries the migration for review; it does not deploy it.
+-- Any development/test validation is environment-specific and is not evidence
+-- of a production deployment.
 --
 -- Creates the minimal normalized V1 storage needed by BE-5:
 --
@@ -42,8 +37,6 @@
 --
 -- Apply only after shared database migration review / dev-test validation, and
 -- only against a development or test project. Never against production.
--- ===========================================================================
-
 begin;
 
 -- ---------------------------------------------------------------------------

@@ -13,12 +13,14 @@
  * cascades to the alerts they referenced) and never touches `baseline_cache`.
  * The production PostgREST adapter is covered by runbook step 7, not here.
  *
- * NEVER point this at production.
+ * It requires BE_TEST_EXPECTED_PROJECT_REF and
+ * ALLOW_LIVE_DEV_TEST_WRITES=true before any privileged client is constructed.
  *
  * Required environment:
  *   BE5_LIVE_SUPABASE_URL, BE5_LIVE_SERVICE_ROLE_KEY, BE5_LIVE_FEATURE_ID,
  *   BE5_LIVE_PROPERTY_KEY_NDTI, BE5_LIVE_PROPERTY_KEY_NDCI,
- *   BE5_LIVE_PROPERTY_KEY_NDWI
+ *   BE5_LIVE_PROPERTY_KEY_NDWI, BE_TEST_EXPECTED_PROJECT_REF,
+ *   ALLOW_LIVE_DEV_TEST_WRITES=true
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -39,6 +41,7 @@ import {
   PHASE2_INDICATORS,
   type Phase1Indicator,
 } from "../../supabase/functions/baseline-alerts/domain";
+import { canRunLiveDevTestWrites } from "../../supabase/functions/_shared/security";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -62,7 +65,8 @@ const REAL_SEASONAL_ENABLED = process.env.BE5_LIVE_REAL_SEASONAL === "1";
 
 const LIVE_READY =
   Boolean(url && serviceRoleKey && featureId) &&
-  PHASE1_INDICATORS.every((indicator) => Boolean(PROPERTY_KEYS[indicator]));
+  PHASE1_INDICATORS.every((indicator) => Boolean(PROPERTY_KEYS[indicator])) &&
+  canRunLiveDevTestWrites(process.env, url);
 
 const OBSERVATION_COLUMNS = "id,property_key,feature_id,source_id,phenomenon_time,value";
 

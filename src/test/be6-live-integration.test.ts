@@ -10,11 +10,12 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { DashboardNotFoundError, loadDashboard, parseDashboardRequest } from "../../supabase/functions/dashboard-api/dashboard-service";
 import type { AlertRow, DashboardStore, DashboardStoreResult, FeatureRow, ObservationRow } from "../../supabase/functions/dashboard-api/dashboard-store";
 import type { Phase1PropertyKey } from "../../supabase/functions/dashboard-api/domain";
+import { canRunLiveDevTestWrites } from "../../supabase/functions/_shared/security";
 
 const url = process.env.BE6_LIVE_SUPABASE_URL ?? process.env.SUPABASE_URL;
 const key = process.env.BE6_LIVE_SERVICE_ROLE_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
-const LIVE_READY = process.env.BE6_LIVE_VALIDATE === "1" && Boolean(url && key);
-const PROJECT_REF = "wgbdrverontxeqnaspcn";
+const LIVE_READY = process.env.BE6_LIVE_VALIDATE === "1" && Boolean(url && key) &&
+  canRunLiveDevTestWrites(process.env, url);
 const OBSERVATION_COLUMNS = "id,property_key,feature_id,source_id,phenomenon_time,value,std_dev,sample_count,valid_fraction,scene:scene_id(scene_date)";
 const ALERT_COLUMNS = "id,observation_id,rule_id,feature_id,indicator,severity,current_value,baseline_value,deviation_score,observed_at,message,created_at,observation!inner(source_id)";
 
@@ -41,10 +42,10 @@ class LiveDashboardStore implements DashboardStore {
   async findRecentAlerts(query: { featureIds: readonly string[]; sourceId?: string; limit: number }) { let request = this.client.from("alert").select(ALERT_COLUMNS).in("feature_id", [...query.featureIds]).order("observed_at", { ascending: false }).limit(query.limit); if (query.sourceId) request = request.eq("observation.source_id", query.sourceId); const { data, error } = await request; const rows: AlertRow[] = Array.isArray(data) ? data.map((item) => { const row = item as Record<string, unknown>; const observation = row.observation as Record<string, unknown> | null; return { id: String(row.id), observation_id: String(row.observation_id), rule_id: String(row.rule_id), feature_id: String(row.feature_id), indicator: String(row.indicator), severity: String(row.severity), current_value: row.current_value as number | string, baseline_value: row.baseline_value as number | string, deviation_score: row.deviation_score as number | string, observed_at: String(row.observed_at), message: String(row.message), created_at: String(row.created_at), source_id: observation?.source_id ? String(observation.source_id) : null }; }) : []; return result(rows, error); }
 }
 
-describe.skipIf(!LIVE_READY)("BE-6 live integration (blue-sentinel-dev_TEST only)", () => {
+describe.skipIf(!LIVE_READY)("BE-6 live integration (explicit dev/test target only)", () => {
   let store: LiveDashboardStore;
   beforeAll(() => {
-    if (!url || !new URL(url).hostname.startsWith(`${PROJECT_REF}.`)) throw new Error("BE-6 live suite refuses a project other than blue-sentinel-dev_TEST");
+    if (!canRunLiveDevTestWrites(process.env, url)) throw new Error("BE-6 live suite requires the explicit dev/test write guard");
     store = new LiveDashboardStore(createClient(url, key ?? "", { auth: { persistSession: false, autoRefreshToken: false } }));
   });
 

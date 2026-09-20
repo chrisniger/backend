@@ -27,6 +27,7 @@ logs/
 
 # Local Supabase CLI state and temporary files
 .supabase/
+supabase/.temp/
 
 # Live integration evidence: logs, screenshots, captures (attach out-of-band, do not commit)
 evidence/
@@ -36,3 +37,10 @@ docs/screenshots/
 docs/**/*.png
 docs/**/*.jpg
 docs/**/*.jpeg
+
+# Keep the maintained validation-console documents versionable.
+!docs/
+docs/*
+!docs/VALIDATION_CONSOLE.md
+!docs/TEST_COVERAGE.md
+!docs/validation.md

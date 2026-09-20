@@ -3,7 +3,8 @@
  *
  * This deliberately persists a maximum of two small historical windows for
  * Vembanad, then reruns one unchanged to prove database idempotency. It is
- * opt-in and must never receive production credentials or a production URL.
+ * opt-in and requires an exact non-production project ref plus an explicit
+ * ALLOW_LIVE_DEV_TEST_WRITES=true acknowledgement.
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
@@ -11,12 +12,14 @@ import { createCopernicusIngestionProvider, runIngestion } from "../../supabase/
 import { SupabasePersistenceAdapter, type ObservationInsert, type PersistenceStore, type SceneInsert, type StoreResult } from "../../supabase/functions/copernicus-data/persistence";
 import type { IngestionRequest } from "../../supabase/functions/copernicus-data/domain";
 import { VEMBANAD_BBOX } from "../../supabase/functions/copernicus-data/processing";
+import { canRunLiveDevTestWrites } from "../../supabase/functions/_shared/security";
 
 const url = process.env.BE4_LIVE_SUPABASE_URL;
 const serviceRoleKey = process.env.BE4_LIVE_SERVICE_ROLE_KEY;
 const copernicusClientId = process.env.COPERNICUS_CLIENT_ID;
 const copernicusClientSecret = process.env.COPERNICUS_CLIENT_SECRET;
-const LIVE_READY = Boolean(url && serviceRoleKey && copernicusClientId && copernicusClientSecret);
+const LIVE_READY = Boolean(url && serviceRoleKey && copernicusClientId && copernicusClientSecret) &&
+  canRunLiveDevTestWrites(process.env, url);
 const BACKFILL_ENABLED = process.env.BE4_LIVE_CONTROLLED_BACKFILL === "1";
 const JANUARY_EXTENSION_ENABLED = process.env.BE4_LIVE_JANUARY_EXTENSION === "1";
 const JANUARY_TARGET_ENABLED = process.env.BE4_LIVE_JANUARY_TARGET === "1";

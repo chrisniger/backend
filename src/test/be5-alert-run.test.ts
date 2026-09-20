@@ -665,7 +665,7 @@ describe("BE-5 alert run — explicit observations and unresolved keys", () => {
       .toBe("sentinel-2-l2a");
   });
 
-  it("treats an explicit observation from another indicator as absent", async () => {
+  it("rejects an explicit observation from another indicator scope", async () => {
     const store = new FakeAlertStore();
     seedHistory(store);
     const chlorophyll = store.addObservation({
@@ -677,8 +677,8 @@ describe("BE-5 alert run — explicit observations and unresolved keys", () => {
 
     const result = await run(store, { observationIds: { turbidity: chlorophyll.id } });
 
-    expect(reasonFor(result.indicatorEvaluations, "turbidity")).toBe("missing_observation");
-    expect(result.alerts.some((alert) => alert.indicator === "turbidity")).toBe(false);
+    expect(result.status).toBe("failed");
+    expect(result.failure?.reason).toBe("observation_scope_mismatch");
   });
 
   it("reports an indicator with no configured observed_property.key as unresolved", async () => {

@@ -1,0 +1,15 @@
+{
+  "name": "blue-sentinel-validation-console",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "build": "vite build --config vite.config.mjs",
+    "test": "node --test test/*.test.mjs",
+    "start": "node server.mjs"
+  },
+  "devDependencies": {
+    "vite": "^7.1.0"
+  }
+}
