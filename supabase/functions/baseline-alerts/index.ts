@@ -21,6 +21,11 @@ import { PHASE1_INDICATORS, type Phase1Indicator } from "./domain.ts";
 import { InvalidBe5ConfigurationError, resolveV1ConfigFromEnv } from "./env-config.ts";
 import { runAlertEvaluation, type AlertRunRequest } from "./alert-run.ts";
 import { createSupabaseAlertStore } from "./supabase-alert-store.ts";
+import {
+  authorizeInternalJob,
+  extractInternalJobSecret,
+  INTERNAL_JOB_SECRET_ENV,
+} from "../_shared/security.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -125,6 +130,22 @@ function parseRequest(body: unknown): AlertRunRequest {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   if (req.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
+
+  // DO-3: alert evaluation is a privileged internal job, chained after BE-4 by
+  // the scheduler. Authentication is checked before any Supabase read or write,
+  // so an unauthenticated caller cannot trigger alert evaluation. Fail-closed
+  // when the secret is not configured.
+  const auth = authorizeInternalJob(
+    extractInternalJobSecret(req.headers),
+    Deno.env.get(INTERNAL_JOB_SECRET_ENV),
+  );
+  // Explicit `=== false` comparison: this project typechecks without
+  // `strictNullChecks`, where truthiness narrowing on a boolean-literal
+  // discriminant is not applied.
+  if (auth.authorized === false) {
+    console.warn("[BE-5] rejected internal-job request", { errorCode: auth.errorCode });
+    return jsonResponse({ error: auth.message, errorCode: auth.errorCode }, auth.status);
+  }
 
   try {
     const url = Deno.env.get("SUPABASE_URL");

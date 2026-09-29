@@ -18,6 +18,11 @@ import {
   type IngestionPersistenceAdapter,
 } from "./persistence.ts";
 import { createSupabasePersistenceStore } from "./supabase-store.ts";
+import {
+  authorizeInternalJob,
+  extractInternalJobSecret,
+  INTERNAL_JOB_SECRET_ENV,
+} from "../_shared/security.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -145,6 +150,22 @@ function parseRequest(body: unknown): IngestionRequest {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   if (req.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
+
+  // DO-3: privileged ingestion is reachable only by the scheduled internal job.
+  // Authentication is checked before any credential is read or provider work
+  // begins, so an unauthenticated caller can never trigger Copernicus usage or
+  // a database write. Fail-closed when the secret is not configured.
+  const auth = authorizeInternalJob(
+    extractInternalJobSecret(req.headers),
+    Deno.env.get(INTERNAL_JOB_SECRET_ENV),
+  );
+  // Explicit `=== false` comparison: this project typechecks without
+  // `strictNullChecks`, where truthiness narrowing on a boolean-literal
+  // discriminant is not applied.
+  if (auth.authorized === false) {
+    console.warn("[BE-4] rejected internal-job request", { errorCode: auth.errorCode });
+    return jsonResponse({ error: auth.message, errorCode: auth.errorCode }, auth.status);
+  }
 
   try {
     const clientId = Deno.env.get("COPERNICUS_CLIENT_ID");

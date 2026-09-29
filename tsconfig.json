@@ -27,6 +27,7 @@
   },
   "include": [
     "src/test/**/*.ts",
+    "supabase/functions/_shared/security.ts",
     "supabase/functions/copernicus-data/client.ts",
     "supabase/functions/copernicus-data/processing.ts",
     "supabase/functions/copernicus-data/domain.ts",
@@ -44,6 +45,10 @@
     "supabase/functions/baseline-alerts/evaluation.ts",
     "supabase/functions/baseline-alerts/alert-persistence.ts",
     "supabase/functions/baseline-alerts/alert-run.ts",
-    "supabase/functions/baseline-alerts/env-config.ts"
+    "supabase/functions/baseline-alerts/env-config.ts",
+    "supabase/functions/scheduled-ingestion/domain.ts",
+    "supabase/functions/scheduled-ingestion/schedule.ts",
+    "supabase/functions/scheduled-ingestion/notifier.ts",
+    "supabase/functions/scheduled-ingestion/orchestrator.ts"
   ]
 }
