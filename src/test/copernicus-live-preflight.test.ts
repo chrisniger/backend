@@ -110,8 +110,14 @@ describe.skipIf(!LIVE_READY)("BE-4 bounded Copernicus live preflight (dev/test o
     expect(store.featureLookups).toBeGreaterThan(0);
 
     const rerun = await runIngestion(persistenceWindow, provider, adapter);
-    expect(rerun.status).toBe("partial");
+    // Idempotent rerun: every observation already exists, which is a success
+    // with zero rows created, not a partial write.
+    expect(rerun.status).toBe("success");
     expect(rerun.recordsProcessed).toBeGreaterThan(0);
+    if (rerun.status === "success") {
+      expect(rerun.persistence.created).toBe(0);
+      expect(rerun.persistence.duplicatesSkipped).toBeGreaterThan(0);
+    }
 
     const { data, error } = await client
       .from("observation")

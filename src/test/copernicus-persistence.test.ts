@@ -227,7 +227,8 @@ describe("BE-4 scene persistence", () => {
     expect(store.sceneRowCount).toBe(1);
 
     const firstSceneId = store.insertedObservations[0].scene_id;
-    expect(second.result.status).toBe("partial");
+    // A duplicate-only repeat is an idempotent no-op, not a partial write.
+    expect(second.result.status).toBe("success");
     expect(firstSceneId).toBe("scene-1");
     expect(store.insertedObservations.every((row) => row.scene_id === firstSceneId)).toBe(true);
     expect(first.adapter.summaries[0]).toMatchObject({ recordsCreated: 3, duplicatesSkipped: 0 });
@@ -286,7 +287,11 @@ describe("BE-4 observation persistence", () => {
       duplicatesSkipped: 3,
       unresolvedIndicators: [],
     });
-    expect(result.status).toBe("partial");
+    // Skipped duplicates are the database enforcing idempotency, not a failure.
+    expect(result.status).toBe("success");
+    expect(result).toMatchObject({
+      persistence: { attempted: 3, created: 0, duplicatesSkipped: 3, unresolved: 0 },
+    });
   });
 });
 

@@ -111,7 +111,9 @@ describe.skipIf(!LIVE_READY)("FS-5 backend E2E chain (blue-sentinel-dev_TEST onl
     const first = await runIngestion(knownWindow, provider, persistence);
     const rerun = await runIngestion(knownWindow, provider, persistence);
     expect(["success", "partial"]).toContain(first.status);
-    expect(rerun.status).toBe("partial");
+    // The rerun re-attempts every write and the database skips them all: an
+    // idempotent success, not a partial write.
+    expect(rerun.status).toBe("success");
     expect(persistenceStore.lastAttempted).toBeGreaterThan(0);
     expect(persistenceStore.lastInserted).toBe(0);
     const rerunAttempts = persistenceStore.lastAttempted;

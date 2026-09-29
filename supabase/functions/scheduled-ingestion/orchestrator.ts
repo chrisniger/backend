@@ -29,8 +29,14 @@ import type {
   StageOutcome,
   StageResponse,
 } from "./domain.ts";
-import { buildScheduledScope } from "./schedule.ts";
-import type { RunNotification, ScheduledNotifier } from "./notifier.ts";
+import {
+  buildScheduledScope,
+  SCHEDULED_AGGREGATION_INTERVAL,
+  SCHEDULED_MAX_CLOUD_COVERAGE,
+  SCHEDULED_REGION_KEY,
+  SCHEDULED_SOURCE_KEY,
+} from "./schedule.ts";
+import { redactSecrets, type RunNotification, type ScheduledNotifier } from "./notifier.ts";
 
 /** Invokes one privileged stage and reduces its response to {@link StageResponse}. */
 export interface ScheduledStageInvoker {
@@ -71,6 +77,7 @@ function outcomeOf(stage: ScheduledStage, response: StageResponse): StageOutcome
     httpStatus: response.httpStatus,
     status: response.status,
     errorCode: response.errorCode,
+    ...(response.persistence === undefined ? {} : { persistence: response.persistence }),
   };
 }
 
@@ -108,8 +115,16 @@ function result(
     : { status, scope, startedAt, completedAt, stages, alertsCreated, failure };
 }
 
+/**
+ * Minimal dependency slice a failure notification needs.
+ *
+ * Narrower than {@link ScheduledRunDependencies} so the boundary-exception path
+ * can notify without pretending to own an invoker.
+ */
+export type FailureNotificationDeps = Pick<ScheduledRunDependencies, "notifier" | "environment">;
+
 async function notifyFailure(
-  deps: ScheduledRunDependencies,
+  deps: FailureNotificationDeps,
   run: ScheduledRunResult,
 ): Promise<void> {
   const failure = run.failure;
@@ -139,6 +154,72 @@ async function notifyFailure(
       category: failure.category,
     });
   }
+}
+
+/**
+ * Builds the approved scope, falling back to a labelled empty window.
+ *
+ * Used only on the boundary-exception path, where a missing scope must not stop
+ * the failure from being reported.
+ */
+function safeScope(now: Date): ScheduledScope {
+  try {
+    return buildScheduledScope(now);
+  } catch {
+    return {
+      regionKey: SCHEDULED_REGION_KEY,
+      sourceKey: SCHEDULED_SOURCE_KEY,
+      aggregationInterval: SCHEDULED_AGGREGATION_INTERVAL,
+      fromDate: "",
+      toDate: "",
+      maxCloudCoverage: SCHEDULED_MAX_CLOUD_COVERAGE,
+    };
+  }
+}
+
+export interface UnexpectedBoundaryFailureOptions {
+  notifier: ScheduledNotifier;
+  environment: string;
+  now: () => Date;
+  /**
+   * Human-readable exception summary. It is redacted before it leaves this
+   * module, so a caller may pass an arbitrary `error.message`.
+   */
+  message: string;
+  /** Run start instant; defaults to `now()`. */
+  startedAt?: string;
+}
+
+/**
+ * Reports an exception thrown outside a stage — for example a misconfigured
+ * invoker or an unexpected boundary fault — as one failed scheduled run, and
+ * emits exactly one sanitized notification through the shared notifier path.
+ *
+ * Used by the `scheduled-ingestion` HTTP boundary so an unexpected exception
+ * is operationally visible instead of only appearing in a log line (audit
+ * F-02). The message is redacted here and re-redacted by `safeNotification`, so
+ * no credential can reach the notification channel.
+ */
+export async function reportUnexpectedBoundaryFailure(
+  options: UnexpectedBoundaryFailureOptions,
+): Promise<ScheduledRunResult> {
+  const startedAt = options.startedAt ?? options.now().toISOString();
+  const run: ScheduledRunResult = {
+    status: "failed",
+    scope: safeScope(new Date(startedAt)),
+    startedAt,
+    completedAt: options.now().toISOString(),
+    stages: [],
+    alertsCreated: null,
+    failure: {
+      stage: "boundary",
+      category: "boundary",
+      message: redactSecrets(options.message),
+    },
+  };
+
+  await notifyFailure(options, run);
+  return run;
 }
 
 /**
@@ -235,6 +316,9 @@ export function safeScheduledLog(run: ScheduledRunResult): Record<string, unknow
       httpStatus: outcome.httpStatus,
       status: outcome.status,
       errorCode: outcome.errorCode,
+      ...(outcome.persistence === undefined || outcome.persistence === null
+        ? {}
+        : { persistence: outcome.persistence }),
     })),
   };
 

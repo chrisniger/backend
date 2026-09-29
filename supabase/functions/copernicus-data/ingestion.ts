@@ -24,6 +24,7 @@ import {
   PHASE1_INDICATORS,
   type DomainObservation,
   type IngestionFailedResult,
+  type IngestionPersistenceSummary,
   type IngestionRequest,
   type  IngestionResult,
   type ProviderStatistics,
@@ -32,6 +33,7 @@ import {
   PersistenceError,
   type IngestionPersistenceAdapter,
   type PersistenceRunHandle,
+  type PersistenceWriteSummary,
 } from "./persistence.ts";
 
 /** Evalscript output index that carries each Phase 1 indicator. */
@@ -178,6 +180,29 @@ function classifyFailure(error: unknown): IngestionFailedResult["failure"] {
   return { category: "unknown", message: "BE-4 ingestion failed" };
 }
 
+/**
+ * Converts the persistence write summary into the caller-visible accounting.
+ *
+ * The unresolved count is derived from the indicators the adapter reported
+ * against the observations that were actually produced, so it stays in step
+ * with `unresolvedIndicators` without a second database read.
+ */
+function persistenceSummary(
+  observations: readonly DomainObservation[],
+  writeSummary: PersistenceWriteSummary,
+): IngestionPersistenceSummary {
+  const unresolved = observations.filter((observation) =>
+    writeSummary.unresolvedIndicators.includes(observation.indicator),
+  ).length;
+
+  return {
+    attempted: observations.length,
+    created: writeSummary.recordsCreated,
+    duplicatesSkipped: writeSummary.duplicatesSkipped,
+    unresolved,
+  };
+}
+
 function failureResult(request: IngestionRequest, error: unknown): IngestionFailedResult {
   return {
     status: "failed",
@@ -231,18 +256,19 @@ export async function runIngestion(
 
     const observations = buildObservations(response, request);
     const writeSummary = await persistence.saveObservations(run, observations);
-    // Duplicates are expected on a repeat run and unresolved indicators mean
-    // part of the result could not be written, so both are reported as
-    // "partial" rather than a clean success.
+    const writeAccounting = persistenceSummary(observations, writeSummary);
+    // Status reflects genuine write failures only. A run that wrote new rows,
+    // only-skipped duplicates, or a mixture of both is a success: skipping a
+    // duplicate is the database doing its idempotency job, which is exactly
+    // what makes DO-3's overlapping daily window safe. Only observations that
+    // could not be written at all (unresolved property key) make it partial.
     const result: IngestionResult = {
-      status:
-        writeSummary.duplicatesSkipped > 0 || writeSummary.unresolvedIndicators.length > 0
-          ? "partial"
-          : "success",
+      status: writeAccounting.unresolved > 0 ? "partial" : "success",
       request,
       observations,
       recordsProcessed: observations.length,
       unresolvedIndicators: writeSummary.unresolvedIndicators,
+      persistence: writeAccounting,
     };
     await persistence.completeRun(run, result, writeSummary);
     console.info("[BE-4] ingestion completed", {
@@ -286,6 +312,9 @@ export function safeIngestionLog(result: IngestionResult): Record<string, unknow
 
   if (result.status === "success" || result.status === "partial") {
     log.unresolvedIndicators = result.unresolvedIndicators;
+    // Created / duplicate / attempted / genuine-failure counts let an operator
+    // see that an all-duplicates run is an idempotent no-op, not a partial.
+    log.persistence = result.persistence;
   }
 
   return log;

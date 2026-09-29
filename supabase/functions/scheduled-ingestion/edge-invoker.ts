@@ -11,7 +11,7 @@
  */
 
 import { INTERNAL_JOB_SECRET_HEADER } from "../_shared/security.ts";
-import type { ScheduledScope, StageResponse } from "./domain.ts";
+import type { ScheduledScope, StagePersistenceSummary, StageResponse } from "./domain.ts";
 import type { ScheduledStageInvoker } from "./orchestrator.ts";
 
 export const BE4_FUNCTION_NAME = "copernicus-data";
@@ -71,6 +71,32 @@ function asNonNegativeInteger(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
 }
 
+/**
+ * Reads BE-4's write-level accounting when it is present and well-formed.
+ *
+ * Returns `null` rather than a partly-filled object so a malformed summary is
+ * never mistaken for real counts.
+ */
+function asPersistenceSummary(value: unknown): StagePersistenceSummary | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+
+  const attempted = asNonNegativeInteger(record.attempted);
+  const created = asNonNegativeInteger(record.created);
+  const duplicatesSkipped = asNonNegativeInteger(record.duplicatesSkipped);
+  const unresolved = asNonNegativeInteger(record.unresolved);
+  if (
+    attempted === null ||
+    created === null ||
+    duplicatesSkipped === null ||
+    unresolved === null
+  ) {
+    return null;
+  }
+
+  return { attempted, created, duplicatesSkipped, unresolved };
+}
+
 async function post(
   options: EdgeStageInvokerOptions,
   functionName: string,
@@ -110,6 +136,7 @@ async function post(
     status: typeof parsed?.status === "string" ? parsed.status : null,
     errorCode: typeof parsed?.errorCode === "string" ? parsed.errorCode : null,
     alertsCreated: asNonNegativeInteger(parsed?.alertsCreated),
+    persistence: asPersistenceSummary(parsed?.persistence),
   };
 }
 

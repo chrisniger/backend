@@ -6,8 +6,12 @@
  * be exercised against fakes.
  */
 
-/** The two privileged stages a scheduled run composes. */
-export type ScheduledStage = "be4" | "be5";
+/**
+ * The two privileged stages a scheduled run composes, plus the orchestrator's
+ * own boundary. `boundary` is used when the run itself failed before or around
+ * a stage (e.g. a misconfigured invoker), so that failure is still notified.
+ */
+export type ScheduledStage = "be4" | "be5" | "boundary";
 
 /**
  * Terminal classification of a scheduled run.
@@ -40,6 +44,22 @@ export interface StageResponse {
   status: string | null;
   errorCode: string | null;
   alertsCreated: number | null;
+  /**
+   * BE-4's created/duplicate/unresolved accounting when the stage reported it.
+   * Absent for BE-5 and for an older BE-4 response.
+   */
+  persistence?: StagePersistenceSummary | null;
+}
+
+/**
+ * Write-level accounting surfaced by BE-4 so a scheduled run can see that an
+ * all-duplicates result was an idempotent no-op rather than a partial write.
+ */
+export interface StagePersistenceSummary {
+  attempted: number;
+  created: number;
+  duplicatesSkipped: number;
+  unresolved: number;
 }
 
 /** Log-safe summary of one stage's transport and domain outcome. */
@@ -48,6 +68,8 @@ export interface StageOutcome {
   httpStatus: number | null;
   status: string | null;
   errorCode: string | null;
+  /** Present only when the stage reported write-level accounting (BE-4). */
+  persistence?: StagePersistenceSummary | null;
 }
 
 export interface ScheduledFailure {

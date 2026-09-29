@@ -329,8 +329,11 @@ describe("BE-4 duplicate ingestion", () => {
       duplicatesSkipped: 3,
       unresolvedIndicators: [],
     });
-    // Duplicates are reported as a partial result, never as a clean success.
-    expect(result.status).toBe("partial");
+    // Duplicates are not a failure: the run is a clean, idempotent success.
+    expect(result.status).toBe("success");
+    expect(result).toMatchObject({
+      persistence: { attempted: 3, created: 0, duplicatesSkipped: 3, unresolved: 0 },
+    });
   });
 
   it("adds only the new day when a later run overlaps a previously ingested day", async () => {
@@ -348,7 +351,11 @@ describe("BE-4 duplicate ingestion", () => {
       duplicatesSkipped: 3,
       unresolvedIndicators: [],
     });
-    expect(result.status).toBe("partial");
+    // Mixed new + duplicates with no genuine failure is still a success.
+    expect(result.status).toBe("success");
+    expect(result).toMatchObject({
+      persistence: { attempted: 6, created: 3, duplicatesSkipped: 3, unresolved: 0 },
+    });
   });
 
   it("keeps created_at and the stored measurement untouched on a repeat run", async () => {
@@ -793,5 +800,120 @@ describe("BE-4 Copernicus provider failures", () => {
     expect(requests).toEqual([COPERNICUS_TOKEN_URL, COPERNICUS_STATS_URL]);
     expect(result.status).toBe("success");
     expect(store.observationRowCount).toBe(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Status semantics for the scheduled caller (audit F-01)
+// ---------------------------------------------------------------------------
+
+/**
+ * Pins the six outcomes DO-3 depends on, so the scheduled run's status stays a
+ * meaningful signal instead of becoming `partial` on every healthy repeat.
+ */
+describe("BE-4 status semantics for the scheduled caller", () => {
+  it("A. all-new records with no genuine failure is success", async () => {
+    const store = new FakePersistenceStore();
+
+    const { result } = await ingest(store, {
+      provider: providerReturning(usableDayOneAndTwo()),
+    });
+
+    expect(result.status).toBe("success");
+    expect(result).toMatchObject({
+      persistence: { attempted: 6, created: 6, duplicatesSkipped: 0, unresolved: 0 },
+    });
+  });
+
+  it("B. only duplicates skipped is still success", async () => {
+    const store = new FakePersistenceStore();
+
+    await ingest(store);
+    const { result } = await ingest(store);
+
+    expect(result.status).toBe("success");
+    expect(result).toMatchObject({
+      persistence: { attempted: 3, created: 0, duplicatesSkipped: 3, unresolved: 0 },
+    });
+  });
+
+  it("C. mixed new and duplicate records is still success", async () => {
+    const store = new FakePersistenceStore();
+
+    await ingest(store);
+    const { result } = await ingest(store, {
+      provider: providerReturning(usableDayOneAndTwo()),
+    });
+
+    expect(result.status).toBe("success");
+    expect(result).toMatchObject({
+      persistence: { attempted: 6, created: 3, duplicatesSkipped: 3, unresolved: 0 },
+    });
+  });
+
+  it("D. a genuine write failure alongside valid work is partial", async () => {
+    const store = new FakePersistenceStore();
+
+    const { result } = await ingest(store, {
+      keys: { ndti: TEST_PROPERTY_KEYS.ndti, ndci: TEST_PROPERTY_KEYS.ndci },
+    });
+
+    expect(result.status).toBe("partial");
+    expect(result).toMatchObject({
+      unresolvedIndicators: ["ndwi"],
+      persistence: { attempted: 3, created: 2, duplicatesSkipped: 0, unresolved: 1 },
+    });
+  });
+
+  it("D. duplicate skips do not turn a genuine partial into a failure", async () => {
+    const store = new FakePersistenceStore();
+    const keys = { ndti: TEST_PROPERTY_KEYS.ndti };
+
+    await ingest(store, { keys });
+    const { result } = await ingest(store, { keys });
+
+    expect(result.status).toBe("partial");
+    expect(result).toMatchObject({
+      unresolvedIndicators: ["ndci", "ndwi"],
+      persistence: { attempted: 3, created: 0, duplicatesSkipped: 1, unresolved: 2 },
+    });
+  });
+
+  it("E. a complete persistence failure is failed", async () => {
+    const store = new FakePersistenceStore();
+    store.observationError = { message: "insert violated foreign key", code: "23503" };
+
+    const { result } = await ingest(store);
+
+    expect(result.status).toBe("failed");
+    if (result.status === "failed") {
+      expect(result.failure.category).toBe("persistence");
+    }
+  });
+
+  it("F. no usable provider data is no_data and writes nothing", async () => {
+    const store = new FakePersistenceStore();
+
+    const { result } = await ingest(store, {
+      provider: providerReturning(unusedOnlyDayOne(), { cloudCoverage: 80, cloudCoverageLimit: 30 }),
+    });
+
+    expect(result).toMatchObject({ status: "no_data", noDataReason: "cloud_cover" });
+    expect(store.observationRowCount).toBe(0);
+  });
+
+  it("surfaces the write accounting in the safe log", async () => {
+    const store = new FakePersistenceStore();
+
+    await ingest(store);
+    const { result } = await ingest(store);
+
+    const log = safeIngestionLog(result);
+    expect(log.persistence).toEqual({
+      attempted: 3,
+      created: 0,
+      duplicatesSkipped: 3,
+      unresolved: 0,
+    });
   });
 });

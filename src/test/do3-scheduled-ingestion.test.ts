@@ -10,6 +10,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  reportUnexpectedBoundaryFailure,
   runScheduledIngestion,
   safeScheduledLog,
   type ScheduledStageInvoker,
@@ -325,5 +326,111 @@ describe("safeNotification", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// BE-4 write accounting propagation (audit F-01)
+// ---------------------------------------------------------------------------
+
+describe("BE-4 write accounting for the scheduled caller", () => {
+  it("reports success and keeps BE-5 chained for an all-duplicates BE-4 run", async () => {
+    const invoker = new FakeInvoker(
+      response({
+        status: "success",
+        persistence: { attempted: 3, created: 0, duplicatesSkipped: 3, unresolved: 0 },
+      }),
+      response({ status: "success", alertsCreated: 1 }),
+    );
+    const notifier = new RecordingNotifier();
+
+    const run = await runScheduledIngestion(deps(invoker, notifier));
+
+    expect(run.status).toBe("success");
+    expect(run.alertsCreated).toBe(1);
+    expect(invoker.be5Calls).toBe(1);
+    expect(notifier.events).toHaveLength(0);
+
+    const stages = safeScheduledLog(run).stages as Array<Record<string, unknown>>;
+    expect(stages[0].persistence).toEqual({
+      attempted: 3,
+      created: 0,
+      duplicatesSkipped: 3,
+      unresolved: 0,
+    });
+  });
+
+  it("stays partial when BE-4 reports genuine unresolved writes", async () => {
+    const invoker = new FakeInvoker(
+      response({
+        status: "partial",
+        persistence: { attempted: 3, created: 2, duplicatesSkipped: 0, unresolved: 1 },
+      }),
+    );
+
+    const run = await runScheduledIngestion(deps(invoker));
+
+    expect(run.status).toBe("partial");
+    expect(invoker.be5Calls).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Unexpected boundary exceptions (audit F-02)
+// ---------------------------------------------------------------------------
+
+describe("reportUnexpectedBoundaryFailure", () => {
+  it("emits exactly one sanitized notification and a failed boundary run", async () => {
+    const notifier = new RecordingNotifier();
+    const secret = "super-secret-job-value";
+
+    const run = await reportUnexpectedBoundaryFailure({
+      notifier,
+      environment: "test",
+      now: () => NOW,
+      message: `invoker could not be created: Bearer ${secret} internal_job_secret=${secret}`,
+    });
+
+    expect(run.status).toBe("failed");
+    expect(run.failure?.stage).toBe("boundary");
+    expect(run.failure?.category).toBe("boundary");
+    expect(notifier.events).toHaveLength(1);
+
+    // The event handed to the notifier is already redacted...
+    expect(notifier.events[0].message).not.toContain(secret);
+    expect(notifier.events[0].message).toContain("Bearer [redacted]");
+
+    // ...and the allowlisted payload a real channel would send is too.
+    const payload = safeNotification(notifier.events[0]);
+    expect(JSON.stringify(payload)).not.toContain(secret);
+    expect(payload.stage).toBe("boundary");
+    expect(payload.status).toBe("failed");
+  });
+
+  it("still notifies when the run scope cannot be built", async () => {
+    const notifier = new RecordingNotifier();
+
+    const run = await reportUnexpectedBoundaryFailure({
+      notifier,
+      environment: "test",
+      now: () => NOW,
+      startedAt: "not-a-date",
+      message: "boom",
+    });
+
+    expect(run.status).toBe("failed");
+    expect(notifier.events).toHaveLength(1);
+    expect(run.scope.fromDate).toBe("");
+  });
+
+  it("bounds an oversized exception message", async () => {
+    const notifier = new RecordingNotifier();
+    await reportUnexpectedBoundaryFailure({
+      notifier,
+      environment: "test",
+      now: () => NOW,
+      message: "x".repeat(2000),
+    });
+    expect(notifier.events[0].message.length).toBe(500);
   });
 });

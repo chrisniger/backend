@@ -28,11 +28,13 @@
   "include": [
     "src/test/**/*.ts",
     "supabase/functions/_shared/security.ts",
+    "supabase/functions/_shared/internal-job-boundary.ts",
     "supabase/functions/copernicus-data/client.ts",
     "supabase/functions/copernicus-data/processing.ts",
     "supabase/functions/copernicus-data/domain.ts",
     "supabase/functions/copernicus-data/ingestion.ts",
     "supabase/functions/copernicus-data/persistence.ts",
+    "supabase/functions/copernicus-data/request.ts",
     "supabase/functions/baseline-alerts/domain.ts",
     "supabase/functions/baseline-alerts/config.ts",
     "supabase/functions/baseline-alerts/baseline.ts",
@@ -49,6 +51,7 @@
     "supabase/functions/scheduled-ingestion/domain.ts",
     "supabase/functions/scheduled-ingestion/schedule.ts",
     "supabase/functions/scheduled-ingestion/notifier.ts",
-    "supabase/functions/scheduled-ingestion/orchestrator.ts"
+    "supabase/functions/scheduled-ingestion/orchestrator.ts",
+    "supabase/functions/scheduled-ingestion/dead-man.ts"
   ]
 }

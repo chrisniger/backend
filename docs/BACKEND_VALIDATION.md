@@ -22,11 +22,18 @@ The branch tests:
   orchestration, and duplicate-alert protection;
 - BE-6 request validation, DTO assembly, availability, source filtering,
   history, alerts, non-finite rejection, and persistence failures;
-- the FS-5 backend sequence through BE-4, BE-5, and BE-6.
+- the FS-5 backend sequence through BE-4, BE-5, and BE-6;
+- DO-3 scheduled-run classification and scope bounds, internal-job
+authorization at the request-handler boundary, redacted boundary-exception
+notifications, BE-4 created/duplicate/unresolved accounting, overlapping-run
+idempotency, and the dead-man/missed-schedule health classifier and query.
 
 Ordinary integration tests replace external boundaries only. BE-4 uses mocked
 Copernicus transport and a store fake reproducing database uniqueness. BE-5 and
-BE-6 exercise real domain/service modules through narrow store fakes.
+BE-6 exercise real domain/service modules through narrow store fakes. DO-3 tests
+exercise the real shared boundary wiring (the Edge entrypoints delegate to it)
+against injected handlers, since the Deno entrypoints cannot be imported under
+Node.
 
 ## Full branch check
 
@@ -46,6 +53,20 @@ Result on 2026-09-20 after documentation changes:
 - Edge typecheck: passed.
 - Vitest: 290 passed and 24 skipped across 18 test files (14 passed files and
   4 skipped files). The skipped tests were the guarded live suites.
+
+Result on 2026-09-29 after the DO-3 remediation (branch
+`feature/do-3-scheduled-ingestion`):
+
+- ESLint: passed.
+- Backend/test typecheck: passed.
+- Edge typecheck: passed.
+- Vitest: 395 passed and 24 skipped across 24 test files (20 passed files and
+  4 skipped files). The skipped tests were the guarded live suites
+  (BE-5 live integration, BE-6 live integration, Copernicus live preflight, and
+  FS-5 end-to-end).
+
+This is a local, uncredentialed run. It is not a live remote validation, and
+DO-3 is not deployed.
 
 ## Live-test interpretation
 
@@ -69,7 +90,13 @@ These statements describe the tracked acceptance test. An uncredentialed
 
 ## Not yet accepted
 
-- DO-3 scheduled ingestion and failure notification.
+- Deployment of DO-3: the proposed cron migration is unapplied, no Vault secrets
+  are configured, and `scheduled-ingestion` is not deployed. The code and its
+  tests are present on this branch.
+- External failure notification and external dead-man delivery. DO-3 ships a
+  log-only notifier behind a port and a dead-man interface plus a documented
+  read-only query; both external deliveries await an approved channel.
 - The authenticated frontend leg of FS-5.
 - Durable ingestion-run/no-usable-data history and authoritative BE-6 status.
+  Intentionally deferred, so BE-6 pipeline status remains `unknown`.
 - Production deployment of functions or the proposed BE-5 migration.

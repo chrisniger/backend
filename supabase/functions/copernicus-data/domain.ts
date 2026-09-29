@@ -75,6 +75,27 @@ export interface IngestionFailure {
   message: string;
 }
 
+/**
+ * Write-level accounting for one run, so a caller (DO-3) can tell an
+ * idempotent repeat from a genuine partial without re-deriving it from the
+ * database.
+ *
+ * `duplicatesSkipped` is expected on any repeat ingestion of an already
+ * persisted satellite day and is NOT a failure; `unresolved` counts the
+ * observations that could not be written because their confirmed
+ * `observed_property.key` is not configured and IS the genuine failure.
+ */
+export interface IngestionPersistenceSummary {
+  /** Observations produced by processing and handed to persistence. */
+  attempted: number;
+  /** Rows newly created by this run. */
+  created: number;
+  /** Rows the confirmed unique key already held and left untouched. */
+  duplicatesSkipped: number;
+  /** Observations that could not be written (unresolved property key). */
+  unresolved: number;
+}
+
 export interface IngestionSuccessResult {
   status: "success" | "partial";
   request: IngestionRequest;
@@ -85,6 +106,8 @@ export interface IngestionSuccessResult {
    * property-key mapping was incomplete. Empty when every observation was written.
    */
   unresolvedIndicators: Phase1Indicator[];
+  /** Created / duplicate / attempted / genuinely unresolved counts. */
+  persistence: IngestionPersistenceSummary;
   noDataReason?: undefined;
   failure?: undefined;
 }

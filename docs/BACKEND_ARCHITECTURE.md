@@ -2,23 +2,29 @@
 
 ## Scope
 
-This document describes the backend implemented on `feature/review`: Supabase
-Edge Functions backed by Supabase Postgres/PostGIS, including BE-4 Copernicus
-ingestion, BE-5 seasonal baseline and alerts, BE-6 dashboard reads, and the
-backend portion of the FS-5 end-to-end chain.
+This document describes the backend implemented on this branch: Supabase Edge
+Functions backed by Supabase Postgres/PostGIS, including BE-4 Copernicus
+ingestion, BE-5 seasonal baseline and alerts, BE-6 dashboard reads, the backend
+portion of the FS-5 end-to-end chain, and the DO-3 scheduled-ingestion
+orchestration.
 
-The authenticated frontend leg, scheduling, production deployment, and durable
-ingestion-run history are not implemented here.
+Still not implemented here: the authenticated frontend leg, deployment of the
+scheduled job, and durable ingestion-run history. DO-3's code exists in this
+branch but is **not deployed** — the proposed cron migration is unapplied, no
+Vault secrets are configured, and no external failure-notification channel is
+approved. See `docs/docs/DO-3_SCHEDULED_INGESTION.md`.
 
 ## System flow
 
 ```text
-Copernicus OAuth and Statistics API
-  -> copernicus-data Edge Function (BE-4)
-  -> scene and observation rows in Supabase Postgres/PostGIS
-  -> baseline-alerts Edge Function (BE-5)
-  -> alert_rule and alert rows
-  -> dashboard-api Edge Function (BE-6)
+Supabase Cron (proposed DO-3 migration, not applied)
+  -> scheduled-ingestion Edge Function (DO-3, internal-job auth)
+     -> copernicus-data Edge Function (BE-4, internal-job auth)
+        -> Copernicus OAuth and Statistics API
+        -> scene and observation rows in Supabase Postgres/PostGIS
+     -> baseline-alerts Edge Function (BE-5, internal-job auth)
+        -> alert_rule and alert rows
+  -> dashboard-api Edge Function (BE-6, read-only, no internal-job secret)
   -> authenticated frontend leg (remaining FS-5 work)
 ```
 
@@ -122,6 +128,12 @@ remains to be implemented and accepted separately.
 
 ## Security boundaries
 
+- `copernicus-data`, `baseline-alerts` and `scheduled-ingestion` require the
+  `BLUE_SENTINEL_INTERNAL_JOB_SECRET` internal-job secret, checked against a
+  constant-time comparison by one shared boundary module before any credential
+  is read or any stage is invoked. An unset server secret fails closed (`500`);
+  a missing or wrong secret is `401`. `dashboard-api` is read-only and
+  deliberately does not require it.
 - Copernicus credentials and the Supabase service-role key are server-only and
   must not be returned, logged, committed, or exposed to browser code.
 - Service-role clients disable session persistence and token refresh.
@@ -145,9 +157,36 @@ Remote commands must name an approved development/test project explicitly. The
 proposed BE-5 migration requires review and development/test validation before
 any deployment decision.
 
+## DO-3: scheduled ingestion
+
+`scheduled-ingestion` runs the approved bounded Phase 1 scope
+(`vembanad` / `sentinel-2-l2a`, 30-day window, cloud ceiling 30) by invoking the
+existing BE-4 and BE-5 boundaries over HTTP with the internal-job secret. BE-5
+runs only after BE-4 persisted usable data; a genuine no-data result stops the
+chain without notifying, and a failure emits one redacted notification.
+
+Status handling is deliberate: BE-4 reports `success` for new records, for a
+repeat that only skipped duplicates, and for a mixture of both — skipped
+duplicates are the database's idempotency guarantee, not a partial write. Only
+observations that could not be written at all (an unresolved
+`observed_property.key`) make a run `partial`. `runIngestion` returns the
+created / duplicates-skipped / attempted / unresolved counts so the scheduled
+run's status stays a meaningful signal.
+
+The internal-job secret (`BLUE_SENTINEL_INTERNAL_JOB_SECRET`) is checked by a
+shared boundary used by all three privileged entrypoints, before any credential
+is read. `dashboard-api` deliberately does not require it. The
+`scheduled-ingestion` function is server-to-server only and sends no CORS
+headers.
+
 ## Remaining work
 
-- DO-3 scheduled ingestion and failure notification.
+- Deployment of DO-3: reviewing and applying the proposed cron migration,
+  configuring Vault secrets, and deploying `scheduled-ingestion`.
+- An approved external failure-notification channel. DO-3 ships a log-only
+  notifier behind a port, and the dead-man/missed-schedule check is an
+  interface plus a documented read-only query with no external delivery yet.
 - The authenticated frontend leg of FS-5.
 - Durable ingestion-run and no-usable-data history, once an approved schema is
   available, and an authoritative BE-6 pipeline status based on that history.
+  This remains intentionally deferred, so BE-6 pipeline status stays `unknown`.
