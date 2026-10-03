@@ -59,7 +59,8 @@ export function jsonResponse(
  * 2. any non-`POST` method is rejected `405`;
  * 3. the presented secret is authorized against the configured one before the
  *    handler is ever invoked, so a rejected request cannot consume Copernicus
- *    quota or write to the database.
+ *    quota or write to the database. Internal BE-4/BE-5/DO-3 callers need no
+ *    browser CORS permission; OPTIONS remains a no-work runtime preflight.
  */
 export function createInternalJobRequestHandler(
   options: InternalJobBoundaryOptions,

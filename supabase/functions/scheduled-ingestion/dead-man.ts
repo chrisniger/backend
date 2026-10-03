@@ -9,10 +9,10 @@
  *
  * - {@link evaluateScheduleHealth} turns a last-run instant into a
  *   `healthy | stale | never_run` classification;
- * - {@link DEAD_MAN_QUERY} is the read-only query that supplies that instant
- *   from Supabase Cron's own run history (`cron.job_run_details` joined to
- *   `net._http_response`), so no new production table and no second scheduler
- *   are introduced;
+ * - {@link DEAD_MAN_QUERY} is a read-only query over Supabase Cron's own
+ *   execution history (`cron.job_run_details`). Basic health depends only on
+ *   the recorded cron start time/status and does not depend on `return_message`
+ *   or a pg_net request ID; no new production table or scheduler is introduced;
  * - {@link DeadManMonitor} is the port a future health check implements, and
  *   {@link DeadManAlertSink} is where an external alert would be delivered.
  *
@@ -39,12 +39,13 @@ export const SCHEDULED_CRON_SCHEDULE = "30 2 * * *";
 export const DEFAULT_MAX_SILENCE_HOURS = 26;
 
 /**
- * Read-only query for the most recent scheduled run.
+ * Read-only query for the most recent scheduled execution.
  *
- * Lives only in Supabase's own Cron/`pg_net` bookkeeping — it creates no table
- * and grants nothing. `cron.job_run_details.return_message` holds the request
- * id returned by `net.http_post`, which is how the HTTP response is joined
- * back, so both "the cron fired" and "the function answered" are visible.
+ * The health signal is the cron row's execution timestamp/status only.
+ * Supabase-hosted pg_cron versions may put descriptive text (for example
+ * `1 row`) in `return_message`; this query deliberately does not select or
+ * interpret that field. Cron's execution timestamp is sufficient for basic
+ * missed-schedule detection, regardless of whether the run's work succeeded.
  *
  * Run it as a privileged operator (e.g. the SQL editor) when investigating a
  * possible missed schedule; it is not executed by the Edge Function.
@@ -53,20 +54,23 @@ export const DEAD_MAN_QUERY = `
 select
   detail.status        as cron_status,
   detail.start_time,
-  detail.end_time,
-  detail.return_message,
-  response.status_code as http_status_code
+  detail.end_time
 from cron.job job
 join cron.job_run_details detail
   on detail.jobid = job.jobid
-left join net._http_response response
-  on response.id = nullif(detail.return_message, '')::bigint
 where job.jobname = 'blue-sentinel-do3-ingestion'
 order by detail.start_time desc
 limit 1;
 `.trim();
 
 export type ScheduleHealthStatus = "healthy" | "stale" | "never_run";
+
+/** Relevant fields from a cron run row; returnMessage is deliberately opaque. */
+export interface CronRunRecord {
+  startTime: string | null;
+  status?: string | null;
+  returnMessage?: unknown;
+}
 
 export interface ScheduleHealth {
   status: ScheduleHealthStatus;
@@ -79,6 +83,16 @@ export interface ScheduleHealth {
 
 const MILLISECONDS_PER_HOUR = 60 * 60 * 1000;
 
+/** Classifies a cron row while deliberately ignoring its arbitrary return text. */
+export function evaluateCronRunHealth(
+  run: CronRunRecord | null,
+  now: Date,
+  maxSilenceHours: number = DEFAULT_MAX_SILENCE_HOURS,
+): ScheduleHealth {
+  if (run === null) return evaluateScheduleHealth(null, now, maxSilenceHours);
+  return evaluateScheduleHealth(run.startTime, now, maxSilenceHours, run.status);
+}
+
 /**
  * Classifies whether the scheduled job ran recently enough.
  *
@@ -90,6 +104,7 @@ export function evaluateScheduleHealth(
   lastRunAt: string | null,
   now: Date,
   maxSilenceHours: number = DEFAULT_MAX_SILENCE_HOURS,
+  lastRunStatus?: string | null,
 ): ScheduleHealth {
   if (lastRunAt === null || lastRunAt.trim().length === 0) {
     return { status: "never_run", lastRunAt: null, ageHours: null, maxSilenceHours };
@@ -102,7 +117,10 @@ export function evaluateScheduleHealth(
 
   const ageHours = (now.getTime() - last) / MILLISECONDS_PER_HOUR;
   return {
-    status: ageHours > maxSilenceHours ? "stale" : "healthy",
+    // A recent cron attempt is not healthy when pg_cron records its execution
+    // as failed. Null/unknown status preserves compatibility with callers that
+    // only have the execution timestamp.
+    status: ageHours > maxSilenceHours || lastRunStatus === "failed" ? "stale" : "healthy",
     lastRunAt: new Date(last).toISOString(),
     ageHours,
     maxSilenceHours,

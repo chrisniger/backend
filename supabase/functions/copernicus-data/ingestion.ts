@@ -7,6 +7,7 @@
  * of the confirmed database schema.
  */
 
+import { redactBoundaryMessage } from "../_shared/redaction.ts";
 import {
   evaluateDataAvailability,
   extractPhase1Indicators,
@@ -150,10 +151,7 @@ function buildObservations(
 }
 
 function safeFailureMessage(message: string): string {
-  return message
-    .replace(/Bearer\s+[^\s]+/gi, "Bearer [redacted]")
-    .replace(/(client_secret|service_role|access_token)[=:][^\s&]+/gi, "$1=[redacted]")
-    .slice(0, 500);
+  return redactBoundaryMessage(message);
 }
 
 function classifyFailure(error: unknown): IngestionFailedResult["failure"] {

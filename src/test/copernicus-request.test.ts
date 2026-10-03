@@ -12,6 +12,9 @@ import { describe, expect, it } from "vitest";
 import {
   BE4_DEFAULT_LOOKBACK_DAYS,
   BE4_DEFAULT_MAX_CLOUD_COVERAGE,
+  BE4_DEFAULT_PROCESSING_VERSION,
+  BE4_APPROVED_PROCESSING_VERSIONS,
+  BE4_APPROVED_AGGREGATION_INTERVAL,
   BE4_MAX_SPAN_DAYS,
   BE4_REGION_KEY,
   BE4_SOURCE_KEY,
@@ -56,7 +59,7 @@ describe("BE-4 default request", () => {
 });
 
 describe("BE-4 request parsing", () => {
-  it("accepts explicit overrides for the caller-visible fields", () => {
+  it("accepts explicit overrides for the caller-visible fields within approved scope", () => {
     const request = parseIngestionRequest(
       {
         regionKey: "vembanad",
@@ -65,17 +68,38 @@ describe("BE-4 request parsing", () => {
         toDate: "2026-09-01",
         aggregationInterval: "P1D",
         maxCloudCoverage: 12.5,
-        processingVersion: "test-version",
+        processingVersion: "do-3-scheduled-v1",
       },
       NOW,
     );
 
     expect(request).toMatchObject({
+      regionKey: BE4_REGION_KEY,
+      sourceKey: BE4_SOURCE_KEY,
       fromDate: "2026-09-01",
       toDate: "2026-09-01",
+      aggregationInterval: BE4_APPROVED_AGGREGATION_INTERVAL,
       maxCloudCoverage: 12.5,
-      processingVersion: "test-version",
+      processingVersion: "do-3-scheduled-v1",
     });
+  });
+
+  it("rejects unsupported Phase 1 region/source/aggregation and processing version", () => {
+    expect(() => parseIngestionRequest({ regionKey: "other-region" }, NOW)).toThrow(/regionKey/);
+    expect(() => parseIngestionRequest({ sourceKey: "other-source" }, NOW)).toThrow(/sourceKey/);
+    expect(() => parseIngestionRequest({ aggregationInterval: "P1W" }, NOW)).toThrow(/aggregationInterval/);
+    expect(() => parseIngestionRequest({ processingVersion: "unapproved-version" }, NOW)).toThrow(/processingVersion/);
+    expect(() => parseIngestionRequest({ processingVersion: 7 }, NOW)).toThrow(/processingVersion/);
+  });
+
+  it("allows only the current BE-4 processing version values", () => {
+    expect(BE4_APPROVED_PROCESSING_VERSIONS).toContain(BE4_DEFAULT_PROCESSING_VERSION);
+    expect(() => parseIngestionRequest({ processingVersion: BE4_DEFAULT_PROCESSING_VERSION }, NOW)).not.toThrow();
+  });
+
+  it("rejects explicit null and non-string scope values rather than defaulting them", () => {
+    expect(() => parseIngestionRequest({ regionKey: null }, NOW)).toThrow(/regionKey/);
+    expect(() => parseIngestionRequest({ sourceKey: 1 }, NOW)).toThrow(/sourceKey/);
   });
 
   it("ignores a caller-supplied bounding box", () => {

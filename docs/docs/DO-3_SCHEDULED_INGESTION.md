@@ -19,7 +19,10 @@ DO-3 must automate the existing backend chain without changing the scientific be
 
 ## 1a. Implementation Status
 
-Implemented on branch `feature/do-3-scheduled-ingestion` (not deployed):
+Implemented on branch `feature/do-3-scheduled-ingestion` (not deployed). The
+DO-3 migration was manually applied in development/test using
+`supabase db query -f`; migration-history reconciliation remains unverified and
+production has not been modified.
 
 - `_shared/security.ts` internal-job authentication, applied at the request
   boundary of `copernicus-data`, `baseline-alerts` and `scheduled-ingestion`
@@ -27,15 +30,19 @@ Implemented on branch `feature/do-3-scheduled-ingestion` (not deployed):
 - `scheduled-ingestion/` orchestration: approved bounded scope, BE-5 chained
   only after usable BE-4 persistence, redacted failure notification, and a
   failed outcome plus one notification for unexpected boundary exceptions;
-- a proposed, **unapplied** cron migration
-  (`supabase/migrations/20260929120000_do3_scheduled_ingestion.sql`);
+- the versioned cron migration
+  (`supabase/migrations/20260929120000_do3_scheduled_ingestion.sql`), manually
+  applied as SQL in development/test; `supabase_migrations.schema_migrations`
+  bookkeeping is not yet confirmed, and production remains untouched;
 - BE-4 created/duplicate/unresolved write accounting so an all-duplicates run
   is reported as `success` rather than `partial`.
 
 Still pending (do not describe as done):
 
-- deployment: the cron migration is unapplied, no Vault secrets are configured,
-  and no function is deployed;
+- deployment: production has not had the cron migration applied, no production
+  Vault secrets are configured, and no function is deployed; development/test
+  received the migration SQL manually, so its `schema_migrations` bookkeeping
+  still needs safe reconciliation;
 - an approved external notification channel — the shipped notifier is log-only;
 - external dead-man/missed-schedule delivery — only the interface and a
   documented read-only query exist (§3.11);
@@ -106,6 +113,11 @@ Requirements:
 
 ### 3.2 Secure Internal Invocation
 
+BE-4 and BE-5 are internal server-to-server endpoints; neither has an approved
+browser caller. They advertise no wildcard CORS origin. The shared handler
+retains an OPTIONS no-work response, and the scheduled invoker calls both using
+a POST with gateway and internal-job authentication.
+
 Requirements:
 - use `BLUE_SENTINEL_INTERNAL_JOB_SECRET` or approved equivalent;
 - secret remains server-side;
@@ -121,7 +133,13 @@ source = sentinel-2-l2a
 aggregation = P1D
 ```
 
-Do not silently broaden this scope.
+BE-4 accepts the canonical `be-4-migration1-v1` and scheduler
+`do-3-scheduled-v1` processing versions, rejecting other caller-supplied
+versions. BE-4 rejects unsupported region/source and aggregation at its
+privileged boundary. BE-5 rejects unsupported region/source.
+Omitted scope uses the approved defaults for compatibility with the internal
+scheduler; explicitly supplied null, malformed, or different values are
+rejected with bounded validation messages. Do not silently broaden this scope.
 
 ### 3.4 BE-4 Invocation
 
@@ -244,10 +262,13 @@ The scheduler stopping silently must be observable independently of the job.
 **Current status: interface and query only; external delivery pending
 infrastructure approval.** `dead-man.ts` provides a pure health classifier
 (`healthy` / `stale` / `never_run`) and a read-only query over Supabase Cron's
-own `cron.job_run_details` joined to `net._http_response`. It introduces no new
-production table and no second scheduler. Running the query is documented for an
-operator; nothing is wired into the deployed function and no external alert is
-delivered until a channel is approved.
+`cron.job_run_details`, ordered by execution start time. Detection depends on
+cron timestamps/status only; it does not interpret `return_message`, assume a
+pg_net request ID, or require `net._http_response` correlation. This supports
+hosted pg_cron values such as `1 row` without unsafe casts. It introduces no new
+production table and no second scheduler. Running the query is documented for
+an operator; nothing is wired into the deployed function and no external alert
+is delivered until a channel is approved.
 
 ## 4. Suggested Implementation Phases
 
@@ -284,6 +305,24 @@ Validate successful run, duplicate rerun, no-data, controlled failure, alert beh
 
 ### Phase 8 — Documentation and Review
 Update architecture/validation docs only after implementation behavior is confirmed.
+
+### Development/test migration bookkeeping
+
+The DO-3 migration file remains unchanged. Development/test was applied by
+executing the SQL file with `supabase db query -f`; this may not register
+`20260929120000` in `supabase_migrations.schema_migrations`. Do not rerun the
+SQL to reconcile history. First verify the linked project is
+the explicitly approved dev/test ref and confirm all migration effects are
+present. If and only if the schema is already at the migration's post-state and
+its history row is absent, consider this history-only repair against dev/test;
+it changes migration bookkeeping but does not execute migration SQL:
+
+```bash
+supabase migration repair --status applied 20260929120000 --project-ref "$DEV_PROJECT_REF"
+```
+
+This command was **not run**. Verify the installed CLI syntax, target ref, and
+remote state before any authorized use. Never apply or repair production history.
 
 ## 5. Production Preconditions
 

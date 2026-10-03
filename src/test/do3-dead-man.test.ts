@@ -15,6 +15,7 @@ import {
   createDeadManMonitor,
   DEAD_MAN_QUERY,
   DEFAULT_MAX_SILENCE_HOURS,
+  evaluateCronRunHealth,
   evaluateScheduleHealth,
   SCHEDULED_CRON_SCHEDULE,
 } from "../../supabase/functions/scheduled-ingestion/dead-man";
@@ -122,11 +123,55 @@ describe("dead-man query and cadence", () => {
     expect(migration).toContain("blue-sentinel-do3-ingestion");
   });
 
-  it("reads only Supabase Cron/HTTP bookkeeping", () => {
+  it("uses cron execution history only and never casts return_message", () => {
     expect(DEAD_MAN_QUERY).toMatch(/^select\b/i);
     expect(DEAD_MAN_QUERY).toContain("cron.job_run_details");
-    expect(DEAD_MAN_QUERY).toContain("net._http_response");
+    expect(DEAD_MAN_QUERY).toContain("detail.start_time");
+    expect(DEAD_MAN_QUERY).toContain("detail.status");
+    expect(DEAD_MAN_QUERY).not.toContain("return_message");
+    expect(DEAD_MAN_QUERY).not.toContain("net._http_response");
+    expect(DEAD_MAN_QUERY).not.toMatch(/::\s*bigint/i);
     // No new production table and no write statement.
     expect(DEAD_MAN_QUERY).not.toMatch(/\b(insert|update|delete|create table|drop)\b/i);
+  });
+
+  it.each([
+    ["numeric return_message", 12345],
+    ["hosted pg_cron text", "1 row"],
+    ["blank return_message", ""],
+    ["null return_message", null],
+    ["malformed return_message", "not-a-request-id"],
+  ])("does not depend on %s for run detection", (_description, returnMessage) => {
+    // These represent pg_cron variants. The query omits this free-form field
+    // and the pure classifier treats it as opaque, so it is never parsed.
+    expect(DEAD_MAN_QUERY).not.toContain("return_message");
+    expect(DEAD_MAN_QUERY).not.toMatch(/::\s*bigint/i);
+    const cronRow = {
+      startTime: "2026-09-28T02:30:00.000Z",
+      status: "succeeded",
+      returnMessage,
+    };
+    expect(evaluateCronRunHealth(cronRow, NOW).status).toBe("healthy");
+    expect(() => evaluateCronRunHealth(cronRow, NOW)).not.toThrow();
+  });
+
+  it("classifies a recent cron start as healthy, independently of return_message", () => {
+    expect(evaluateScheduleHealth("2026-09-28T02:30:00.000Z", NOW).status).toBe("healthy");
+  });
+
+  it("classifies a stale cron start as stale", () => {
+    expect(evaluateScheduleHealth("2026-09-27T00:00:00.000Z", NOW).status).toBe("stale");
+  });
+
+  it("classifies a recent failed cron attempt as stale", () => {
+    expect(evaluateCronRunHealth({
+      startTime: "2026-09-28T02:30:00.000Z",
+      status: "failed",
+      returnMessage: "1 row",
+    }, NOW).status).toBe("stale");
+  });
+
+  it("classifies a job with no run row as never_run", () => {
+    expect(evaluateCronRunHealth(null, NOW).status).toBe("never_run");
   });
 });

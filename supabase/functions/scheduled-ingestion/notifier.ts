@@ -11,6 +11,7 @@
  * secret and Authorization headers are never part of it (DO-3 §3.7).
  */
 
+import { redactBoundaryMessage } from "../_shared/redaction.ts";
 import type {
   ScheduledRunStatus,
   ScheduledScope,
@@ -37,17 +38,8 @@ export interface ScheduledNotifier {
   notify(event: RunNotification): Promise<void>;
 }
 
-const BEARER = /Bearer\s+[^\s]+/gi;
-const SECRET_PAIR =
-  /(client_secret|service_role|access_token|internal_job_secret|apikey)[=:][^\s&"']+/gi;
-
-/** Strips credential-shaped substrings from a message and bounds its length. */
-export function redactSecrets(message: string): string {
-  return message
-    .replace(BEARER, "Bearer [redacted]")
-    .replace(SECRET_PAIR, "$1=[redacted]")
-    .slice(0, 500);
-}
+/** Backwards-compatible notifier export backed by the shared redactor. */
+export const redactSecrets = redactBoundaryMessage;
 
 /**
  * Builds the allowlisted, redacted notification body.

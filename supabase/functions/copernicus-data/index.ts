@@ -21,6 +21,7 @@ import {
   createInternalJobRequestHandler,
 } from "../_shared/internal-job-boundary.ts";
 import { INTERNAL_JOB_SECRET_ENV } from "../_shared/security.ts";
+import { safeBoundaryError } from "../_shared/redaction.ts";
 import {
   SupabasePersistenceAdapter,
   UnconfiguredPersistenceAdapter,
@@ -29,12 +30,8 @@ import {
 import { createSupabasePersistenceStore } from "./supabase-store.ts";
 import { parseIngestionRequest } from "./request.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version, x-blue-sentinel-job-secret",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+// Server-to-server only: no browser CORS permissions are advertised.
+const boundaryHeaders: Record<string, string> = {};
 
 /**
  * Confirmed `observed_property.key` values for the active Phase 1 indicators.
@@ -82,12 +79,13 @@ function resolvePersistence(): IngestionPersistenceAdapter {
 }
 
 async function runIngestionRequest(req: Request): Promise<Response> {
+  let parsingRequest = false;
   try {
     const clientId = Deno.env.get("COPERNICUS_CLIENT_ID");
     const clientSecret = Deno.env.get("COPERNICUS_CLIENT_SECRET");
 
     if (!clientId || !clientSecret) {
-      return jsonResponse(corsHeaders, {
+      return jsonResponse(boundaryHeaders, {
         error: "Copernicus credentials are not configured",
         errorCode: "configuration",
       }, 500);
@@ -100,7 +98,9 @@ async function runIngestionRequest(req: Request): Promise<Response> {
       body = {};
     }
 
+    parsingRequest = true;
     const request = parseIngestionRequest(body);
+    parsingRequest = false;
     const provider = createCopernicusIngestionProvider({ clientId, clientSecret });
     const persistence = resolvePersistence();
     const result = await runIngestion(request, provider, persistence);
@@ -108,26 +108,32 @@ async function runIngestionRequest(req: Request): Promise<Response> {
     console.info("[BE-4] ingestion result", safeIngestionLog(result));
 
     if (result.status === "failed") {
+      const safeFailure = safeBoundaryError(new Error(result.failure.message));
+      console.error("[BE-4] ingestion stage failed", safeFailure);
       const status = result.failure.category === "persistence" ? 503 : 502;
-      return jsonResponse(corsHeaders, { ...result, errorCode: result.failure.category }, status);
+      return jsonResponse(boundaryHeaders, {
+        ...result,
+        failure: { ...result.failure, message: safeFailure.message },
+        errorCode: result.failure.category,
+      }, status);
     }
 
-    return jsonResponse(corsHeaders, result);
+    return jsonResponse(boundaryHeaders, result);
   } catch (error) {
-    if (error instanceof Error) {
-      console.error("[BE-4] invalid ingestion request", { message: error.message });
-      return jsonResponse(corsHeaders, { error: error.message, errorCode: "validation" }, 400);
-    }
-
-    console.error("[BE-4] unexpected ingestion boundary error");
-    return jsonResponse(corsHeaders, { error: "Satellite ingestion failed", errorCode: "unknown" }, 500);
+    const safeError = safeBoundaryError(error);
+    console.error("[BE-4] ingestion boundary error", safeError);
+    const isValidation = parsingRequest && error instanceof Error;
+    return jsonResponse(boundaryHeaders, {
+      error: safeError.message,
+      errorCode: isValidation ? "validation" : "unknown",
+    }, isValidation ? 400 : 500);
   }
 }
 
 Deno.serve(
   createInternalJobRequestHandler({
     label: "[BE-4]",
-    corsHeaders,
+    corsHeaders: boundaryHeaders,
     readServerSecret: () => Deno.env.get(INTERNAL_JOB_SECRET_ENV),
     handle: runIngestionRequest,
   }),

@@ -5,6 +5,7 @@
  * Supabase or database dependency, so it can be tested with mocked fetch calls.
  */
 
+import { redactBoundaryMessage } from "../_shared/redaction.ts";
 import {
   EVALSCRIPT,
   InvalidProviderResponseError,
@@ -92,7 +93,7 @@ export function buildStatsPayload({
 }
 
 function safeProviderMessage(message: string): string {
-  return message.replace(/Bearer\s+[^\s]+/gi, "Bearer [redacted]").slice(0, 500);
+  return redactBoundaryMessage(message);
 }
 
 async function fetchWithTimeout(
@@ -228,7 +229,10 @@ export async function fetchStats(
 
 export function logProviderError(error: unknown): void {
   if (error instanceof CopernicusProviderError) {
-    console.error(`[Copernicus] ${error.code}: ${error.message}`);
+    console.error("[Copernicus] provider request failed", {
+      category: error.code,
+      message: safeProviderMessage(error.message),
+    });
     return;
   }
 

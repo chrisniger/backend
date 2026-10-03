@@ -4,7 +4,8 @@
  * It proves the backend path using the approved personal project only:
  * Copernicus -> BE-4 -> persisted observations -> BE-5 -> BE-6 DTO.
  * The test creates one deterministic disposable current observation for the
- * alert leg and removes it (and its cascading alert) in afterAll.
+ * alert leg and removes it (and its cascading alert) in afterAll. Opt in with
+ * FS5_LIVE_E2E=1 and set FS5_LIVE_EXPECTED_PROJECT_REF to the approved ref.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -18,6 +19,7 @@ import type { AlertInsert, AlertRuleInsert, AlertStore, AlertStoreResult, Observ
 import { loadDashboard, parseDashboardRequest } from "../../supabase/functions/dashboard-api/dashboard-service";
 import type { AlertRow, DashboardStore, DashboardStoreResult, FeatureRow, ObservationRow } from "../../supabase/functions/dashboard-api/dashboard-store";
 import type { Phase1PropertyKey } from "../../supabase/functions/dashboard-api/domain";
+import { assertApprovedDevTestTarget, isLiveWriteOptedIn } from "./live-project-guard";
 
 const PROJECT_REF = "wgbdrverontxeqnaspcn";
 const REGION = "vembanad";
@@ -27,11 +29,46 @@ const FS5_OBSERVATION_ID = "00000000-0000-4000-8000-00000000f501";
 const FS5_TARGET_AT = "2026-01-31T12:00:00.000Z";
 const FS5_EVALUATED_AT = "2026-01-31T23:59:59.000Z";
 const url = process.env.FS5_LIVE_SUPABASE_URL ?? process.env.SUPABASE_URL;
+const EXPECTED_PROJECT_REF = process.env.FS5_LIVE_EXPECTED_PROJECT_REF;
+const LIVE_OPT_IN = isLiveWriteOptedIn(process.env.FS5_LIVE_E2E);
+if (LIVE_OPT_IN) {
+  assertApprovedDevTestTarget({ url, expectedProjectRef: EXPECTED_PROJECT_REF, suiteName: "FS-5 live E2E" });
+}
 const serviceRoleKey = process.env.FS5_LIVE_SERVICE_ROLE_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
 const copernicusClientId = process.env.COPERNICUS_CLIENT_ID;
 const copernicusClientSecret = process.env.COPERNICUS_CLIENT_SECRET;
-const LIVE_READY = process.env.FS5_LIVE_E2E === "1" && Boolean(url && serviceRoleKey && copernicusClientId && copernicusClientSecret);
+if (LIVE_OPT_IN && (!serviceRoleKey || !copernicusClientId || !copernicusClientSecret)) {
+  throw new Error("FS-5 live E2E opt-in requires dev/test service-role and Copernicus credentials");
+}
+const LIVE_READY = LIVE_OPT_IN && Boolean(url && serviceRoleKey && copernicusClientId && copernicusClientSecret);
 const OBSERVATION_COLUMNS = "id,property_key,feature_id,source_id,phenomenon_time,value,std_dev,sample_count,valid_fraction,scene:scene_id(scene_date)";
+
+export function dashboardHistoryContainsFixture(
+  history: readonly { value: number; observedAt: string; sourceId: string }[],
+  fixture: { value: number; observedAt: string; sourceId: string },
+): boolean {
+  return history.some((sample) =>
+    sample.value === fixture.value &&
+    sample.sourceId === fixture.sourceId &&
+    Date.parse(sample.observedAt) === Date.parse(fixture.observedAt),
+  );
+}
+
+describe("FS-5 fixture assertion", () => {
+  it("finds its fixture even when newer unrelated observations exist", () => {
+    const fixture = { value: 0.5, observedAt: FS5_TARGET_AT, sourceId: SOURCE };
+    expect(dashboardHistoryContainsFixture([
+      fixture,
+      { value: 0.7, observedAt: "2026-03-01T00:00:00.000Z", sourceId: SOURCE },
+    ], fixture)).toBe(true);
+  });
+
+  it("fails when the expected fixture is absent", () => {
+    expect(dashboardHistoryContainsFixture([
+      { value: 0.7, observedAt: "2026-03-01T00:00:00.000Z", sourceId: SOURCE },
+    ], { value: 0.5, observedAt: FS5_TARGET_AT, sourceId: SOURCE })).toBe(false);
+  });
+});
 
 function result<T>(data: T | null, error: { message: string; code?: string } | null) {
   return { data, error: error ? { message: error.message, code: error.code } : null };
@@ -78,7 +115,9 @@ describe.skipIf(!LIVE_READY)("FS-5 backend E2E chain (blue-sentinel-dev_TEST onl
   let cleanedAlerts = 0;
 
   beforeAll(async () => {
-    if (!url || !new URL(url).hostname.startsWith(`${PROJECT_REF}.`)) throw new Error("FS-5 refuses any project other than blue-sentinel-dev_TEST");
+    // The exact approved project was checked before the suite can construct a
+    // privileged client; keep this local guard adjacent to construction too.
+    if (!url || EXPECTED_PROJECT_REF !== PROJECT_REF) throw new Error("FS-5 refuses any project other than blue-sentinel-dev_TEST");
     client = createClient(url, serviceRoleKey ?? "", { auth: { persistSession: false, autoRefreshToken: false } });
     // A prior interrupted run may leave only this deterministic FS-5 row.
     const { error: alertError } = await client.from("alert").delete().eq("observation_id", FS5_OBSERVATION_ID);
@@ -107,7 +146,7 @@ describe.skipIf(!LIVE_READY)("FS-5 backend E2E chain (blue-sentinel-dev_TEST onl
     const persistenceStore = new Fs5PersistenceStore(client);
     const persistence = new SupabasePersistenceAdapter({ store: persistenceStore, observedPropertyKeys: { ndti: "ndti", ndci: "ndci", ndwi: "ndwi" } });
     const provider = createCopernicusIngestionProvider({ clientId: copernicusClientId ?? "", clientSecret: copernicusClientSecret ?? "" });
-    const knownWindow = { regionKey: REGION, sourceKey: SOURCE, bbox: VEMBANAD_BBOX, fromDate: "2024-01-10", toDate: "2024-01-16", aggregationInterval: "P1D" as const, maxCloudCoverage: 30, processingVersion: "fs5-e2e-v1" };
+    const knownWindow = { regionKey: REGION, sourceKey: SOURCE, bbox: VEMBANAD_BBOX, fromDate: "2024-01-10", toDate: "2024-01-16", aggregationInterval: "P1D" as const, maxCloudCoverage: 30, processingVersion: "do-3-scheduled-v1" };
     const first = await runIngestion(knownWindow, provider, persistence);
     const rerun = await runIngestion(knownWindow, provider, persistence);
     expect(["success", "partial"]).toContain(first.status);
@@ -134,12 +173,14 @@ describe.skipIf(!LIVE_READY)("FS-5 backend E2E chain (blue-sentinel-dev_TEST onl
     const { error: targetError } = await client.from("observation").insert({ id: FS5_OBSERVATION_ID, property_key: "ndci", feature_id: featureId, source_id: SOURCE, phenomenon_time: FS5_TARGET_AT, value: 0.5 });
     expect(targetError).toBeNull();
     const alertStore = new Fs5AlertStore(client);
-    const firstAlert = await runAlertEvaluation({ store: alertStore, config: buildV1Config(), propertyKeys: { turbidity: "ndti", chlorophyll: "ndci", water_extent: "ndwi" } }, { regionKey: REGION, sourceKey: SOURCE, evaluatedAt: FS5_EVALUATED_AT });
+    const firstAlert = await runAlertEvaluation({ store: alertStore, config: buildV1Config(), propertyKeys: { turbidity: "ndti", chlorophyll: "ndci", water_extent: "ndwi" } }, { regionKey: REGION, sourceKey: SOURCE, evaluatedAt: FS5_EVALUATED_AT, observationIds: { chlorophyll: FS5_OBSERVATION_ID } });
     expect(firstAlert.status).toBe("success");
     expect(firstAlert.alertsCreated).toBe(1);
     expect(firstAlert.alerts).toHaveLength(1);
     expect(firstAlert.alerts[0]).toMatchObject({ indicator: "chlorophyll", observationId: FS5_OBSERVATION_ID });
-    const repeatAlert = await runAlertEvaluation({ store: alertStore, config: buildV1Config(), propertyKeys: { turbidity: "ndti", chlorophyll: "ndci", water_extent: "ndwi" } }, { regionKey: REGION, sourceKey: SOURCE, evaluatedAt: FS5_EVALUATED_AT });
+    expect(firstAlert.indicatorEvaluations.find((evaluation) => evaluation.indicator === "chlorophyll"))
+      .toMatchObject({ evaluated: true, currentValue: 0.5, observedAt: FS5_TARGET_AT });
+    const repeatAlert = await runAlertEvaluation({ store: alertStore, config: buildV1Config(), propertyKeys: { turbidity: "ndti", chlorophyll: "ndci", water_extent: "ndwi" } }, { regionKey: REGION, sourceKey: SOURCE, evaluatedAt: FS5_EVALUATED_AT, observationIds: { chlorophyll: FS5_OBSERVATION_ID } });
     expect(repeatAlert.alertsCreated).toBe(0);
     expect(repeatAlert.alertsAlreadyPresent).toBe(1);
 
@@ -149,10 +190,17 @@ describe.skipIf(!LIVE_READY)("FS-5 backend E2E chain (blue-sentinel-dev_TEST onl
     expect(wholeArea?.availability).toBe("available");
     expect(dashboard.availability).toBe("available");
     expect(dashboard.pipeline).toMatchObject({ status: "unknown", unavailableReason: null, reasonSource: "not_persisted" });
-    expect(Date.parse(dashboard.pipeline.latestObservationAt ?? "")).toBe(Date.parse(FS5_TARGET_AT));
-    const chlorophyll = wholeArea?.indicators.find((indicator) => indicator.key === "ndci")?.latest;
-    expect(chlorophyll).toMatchObject({ value: 0.5, sourceId: SOURCE });
-    expect(Date.parse(chlorophyll?.observedAt ?? "")).toBe(Date.parse(FS5_TARGET_AT));
+    // BE-6 defines this pipeline timestamp as the global maximum across
+    // indicators; newer legitimate observations may therefore exceed FS-5.
+    expect(Date.parse(dashboard.pipeline.latestObservationAt ?? "")).toBeGreaterThanOrEqual(Date.parse(FS5_TARGET_AT));
+    const chlorophyllIndicator = wholeArea?.indicators.find((indicator) => indicator.key === "ndci");
+    // The fixture is deliberately not required to remain the latest NDCI row:
+    // later scheduled ingestion may legitimately add newer observations.
+    expect(dashboardHistoryContainsFixture(chlorophyllIndicator?.history ?? [], {
+      value: 0.5,
+      observedAt: FS5_TARGET_AT,
+      sourceId: SOURCE,
+    })).toBe(true);
     expect(wholeArea?.indicators.every((indicator) => indicator.history.every((sample) => Number.isFinite(sample.value)))).toBe(true);
     expect(dashboard.alerts.some((alert) => alert.observationId === FS5_OBSERVATION_ID && alert.indicator === "chlorophyll")).toBe(true);
     console.info("[FS-5 evidence]", { be4: { recordsProcessed: first.recordsProcessed, rerunAttempts, rerunInserted, noData: noData.status }, be5: { alertsCreated: firstAlert.alertsCreated, alertsAlreadyPresent: repeatAlert.alertsAlreadyPresent }, be6: { indicators: wholeArea?.indicators.map((indicator) => indicator.key), availability: dashboard.availability, historyCounts: wholeArea?.indicators.map((indicator) => indicator.history.length), alertCount: dashboard.alerts.filter((alert) => alert.observationId === FS5_OBSERVATION_ID).length } });

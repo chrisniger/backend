@@ -273,6 +273,41 @@ describe("redactSecrets", () => {
     expect(redacted).toContain("client_secret=[redacted]");
   });
 
+  it("redacts quoted credentials and empty secret assignments safely", () => {
+    for (const input of [
+      'SUPABASE_SERVICE_ROLE_KEY="quoted service token"',
+      "COPERNICUS_CLIENT_SECRET='quoted copernicus token'",
+      "BLUE_SENTINEL_INTERNAL_JOB_SECRET=",
+    ]) {
+      const redacted = redactSecrets(input);
+      expect(redacted).not.toContain("quoted service token");
+      expect(redacted).not.toContain("quoted copernicus token");
+      if (input.endsWith("=")) expect(redacted).toContain("[redacted]");
+    }
+  });
+
+  it("redacts all privileged boundary credential shapes", () => {
+    const values = [
+      "SUPABASE_SERVICE_ROLE_KEY=service-role-value",
+      "COPERNICUS_CLIENT_SECRET=copernicus-secret-value",
+      "BLUE_SENTINEL_INTERNAL_JOB_SECRET=internal-job-value",
+      "Authorization: Bearer authorization-token-value",
+      "apikey=api-key-value",
+    ];
+    const redacted = redactSecrets(values.join("\n"));
+    for (const value of [
+      "service-role-value",
+      "copernicus-secret-value",
+      "internal-job-value",
+      "authorization-token-value",
+      "api-key-value",
+    ]) expect(redacted).not.toContain(value);
+    expect(redacted).toContain("SUPABASE_SERVICE_ROLE_KEY=[redacted]");
+    expect(redacted).toContain("COPERNICUS_CLIENT_SECRET=[redacted]");
+    expect(redacted).toContain("BLUE_SENTINEL_INTERNAL_JOB_SECRET=[redacted]");
+    expect(redacted).toContain("apikey=[redacted]");
+  });
+
   it("bounds the message length", () => {
     expect(redactSecrets("x".repeat(2000)).length).toBe(500);
   });

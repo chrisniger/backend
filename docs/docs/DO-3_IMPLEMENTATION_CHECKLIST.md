@@ -1,24 +1,26 @@
 # DO-3 Implementation Checklist
 
-## Implementation Status (2026-09-29)
+## Implementation Status (2026-10-03)
 
 Branch `feature/do-3-scheduled-ingestion`. The implementation below is covered
-by `npm run check` (395 passed, 24 skipped). Boxes are left unchecked where the
-item depends on a deployment step or an approval that has not been granted.
+by `npm run check` (432 passed, 24 skipped). Guarded live suites were skipped
+because approved credentials were unavailable. Boxes remain unchecked where
+an item depends on deployment, a remote live run, or approval.
 
 Implemented:
 
 - internal-job authentication (§C), applied through one shared boundary module
   by `copernicus-data`, `baseline-alerts` and `scheduled-ingestion`;
-- scheduler contract and bounded scope (§B) as locked constants, with a
-  proposed but **unapplied** cron migration;
+- scheduler contract and bounded scope (§B) as locked constants; the DO-3
+  migration SQL was manually applied to development/test, with migration-history
+  bookkeeping not yet verified (production untouched);
 - scheduled BE-4 invocation and conditional BE-5 chaining (§D, §F);
 - failure notification (§G) as a log-only notifier; unexpected boundary
   exceptions are notified and redacted as well;
 - tests (§H): scheduler scope, internal auth at the request boundary, success /
   partial / no-data / failure classification, duplicate and mixed-duplicate
-  accounting, overlapping-run idempotency, secret redaction, dead-man health
-  classification, and BE-4 request bounds.
+  accounting, overlapping-run idempotency, secret redaction, dead-man health,
+  BE-4/BE-5 scope validation, and guarded live-project checks.
 
 Pending (not done):
 
@@ -26,8 +28,11 @@ Pending (not done):
   pipeline status stays `unknown`;
 - §G external notification channel and external dead-man delivery — pending
   infrastructure approval;
-- §I guarded live dev/test scenarios — not run on this branch;
-- §B scheduler platform/cadence approval and applying the cron migration.
+- §I guarded BE-4/BE-5/BE-6/FS-5 live scenarios — skipped in this uncredentialed
+  check; DO-3 scheduled live validation remains pending;
+- §B scheduler platform/cadence approval and production application/deployment.
+  The dev/test SQL application is complete; migration-history reconciliation
+  remains pending verification (see DO-3 runbook).
 
 ## A. Previous Work Confirmation
 
@@ -81,7 +86,7 @@ Pending (not done):
 - [ ] Request bounds preserved.
 - [ ] No secret values logged.
 - [ ] No production project hardcoded.
-- [ ] Live tests require explicit dev/test opt-in.
+- [x] BE-4 and BE-5 live tests require explicit opt-in and a matching expected dev/test project ref before client construction.
 
 ## D. Scheduled BE-4
 - [ ] Scheduler invokes existing BE-4 orchestration.

@@ -173,8 +173,8 @@ describe("internal-job boundary: authorized request", () => {
 
 describe("internal-job boundary: per-entrypoint configuration", () => {
   const boundaries = [
-    { name: "copernicus-data (BE-4)", label: "[BE-4]", cors: true },
-    { name: "baseline-alerts (BE-5)", label: "[BE-5]", cors: true },
+    { name: "copernicus-data (BE-4)", label: "[BE-4]", cors: false },
+    { name: "baseline-alerts (BE-5)", label: "[BE-5]", cors: false },
     { name: "scheduled-ingestion (DO-3)", label: "[DO-3]", cors: false },
   ];
 
@@ -225,9 +225,29 @@ describe("Edge entrypoint wiring", () => {
     expect(source).not.toContain("authorizeInternalJob(");
   });
 
-  it("sends no CORS headers from the internal server-to-server function", () => {
-    const source = readSource("supabase/functions/scheduled-ingestion/index.ts");
+  it.each([
+    "supabase/functions/copernicus-data/index.ts",
+    "supabase/functions/baseline-alerts/index.ts",
+    "supabase/functions/scheduled-ingestion/index.ts",
+  ])("sends no CORS headers from internal server-to-server entrypoint %s", (path) => {
+    const source = readSource(path);
     expect(source).not.toContain("Access-Control-Allow-Origin");
+    expect(source).toContain("createInternalJobRequestHandler");
+  });
+
+  it("keeps BE-4/BE-5 available to the scheduled internal HTTP caller without browser CORS", () => {
+    const invoker = readSource("supabase/functions/scheduled-ingestion/edge-invoker.ts");
+    expect(invoker).toContain("method: \"POST\"");
+    expect(invoker).toContain("apikey: options.gatewayKey");
+    expect(invoker).toContain("INTERNAL_JOB_SECRET_HEADER");
+    expect(invoker).toContain("BE4_FUNCTION_NAME");
+    expect(invoker).toContain("BE5_FUNCTION_NAME");
+    for (const path of [
+      "supabase/functions/copernicus-data/index.ts",
+      "supabase/functions/baseline-alerts/index.ts",
+    ]) {
+      expect(readSource(path)).toContain("boundaryHeaders");
+    }
   });
 
   it("notifies and redacts an unexpected boundary exception instead of echoing it", () => {
@@ -245,7 +265,22 @@ describe("Edge entrypoint wiring", () => {
     expect(response.headers.get("Content-Type")).toBe("application/json");
   });
 
-  it("forwards configured CORS headers when a boundary needs them", () => {
+  it("retains OPTIONS no-work behavior without CORS headers", async () => {
+    const { handler, calls } = buildBoundary({ serverSecret: SECRET, corsHeaders: {} });
+    const response = await handler(request("OPTIONS"));
+    expect(response.status).toBe(204);
+    expect(response.headers.get("Access-Control-Allow-Origin")).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("can remain callable server-to-server without advertising browser CORS", async () => {
+    const { handler } = buildBoundary({ serverSecret: SECRET, corsHeaders: {} });
+    const response = await handler(request("POST", { [INTERNAL_JOB_SECRET_HEADER]: SECRET }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Access-Control-Allow-Origin")).toBeNull();
+  });
+
+  it("supports required headers from an explicitly configured boundary", () => {
     const response = jsonResponse({ "Access-Control-Allow-Origin": "*" }, { ok: true });
     expect(response.headers.get("Access-Control-Allow-Origin")).toBe("*");
   });

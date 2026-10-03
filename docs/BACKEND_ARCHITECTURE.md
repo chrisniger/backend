@@ -10,14 +10,16 @@ orchestration.
 
 Still not implemented here: the authenticated frontend leg, deployment of the
 scheduled job, and durable ingestion-run history. DO-3's code exists in this
-branch but is **not deployed** — the proposed cron migration is unapplied, no
-Vault secrets are configured, and no external failure-notification channel is
-approved. See `docs/docs/DO-3_SCHEDULED_INGESTION.md`.
+branch but is **not deployed**. Development/test received the cron migration
+SQL manually with `supabase db query -f`; its migration-history bookkeeping is
+not yet verified. Production has not been modified, production secrets are not
+configured, and no external failure-notification channel is approved. See
+`docs/docs/DO-3_SCHEDULED_INGESTION.md`.
 
 ## System flow
 
 ```text
-Supabase Cron (proposed DO-3 migration, not applied)
+Supabase Cron (DO-3 SQL applied manually in dev/test; not applied in production)
   -> scheduled-ingestion Edge Function (DO-3, internal-job auth)
      -> copernicus-data Edge Function (BE-4, internal-job auth)
         -> Copernicus OAuth and Statistics API
@@ -137,8 +139,9 @@ remains to be implemented and accepted separately.
 - Copernicus credentials and the Supabase service-role key are server-only and
   must not be returned, logged, committed, or exposed to browser code.
 - Service-role clients disable session persistence and token refresh.
-- BE-4 redacts bearer tokens and common secret/token patterns from errors and
-  structured logs.
+- BE-4 and BE-5 boundary responses/logs use the shared redactor for bearer
+  tokens, Authorization headers, service-role keys, Copernicus secrets,
+  internal-job secrets, and apikey values.
 - Missing persistence configuration fails closed; no storage shape is guessed.
 - Alert tables have RLS enabled with no browser policy. BE-6 reads server-side.
 - Edge boundaries validate HTTP methods, shapes, dates, ranges, and limits.
@@ -160,10 +163,15 @@ any deployment decision.
 ## DO-3: scheduled ingestion
 
 `scheduled-ingestion` runs the approved bounded Phase 1 scope
-(`vembanad` / `sentinel-2-l2a`, 30-day window, cloud ceiling 30) by invoking the
-existing BE-4 and BE-5 boundaries over HTTP with the internal-job secret. BE-5
-runs only after BE-4 persisted usable data; a genuine no-data result stops the
-chain without notifying, and a failure emits one redacted notification.
+(`vembanad` / `sentinel-2-l2a`, `P1D`, 30-day window, cloud ceiling 30) by
+invoking the existing BE-4 and BE-5 boundaries over HTTP with the internal-job
+secret. The DO-3 migration SQL was manually applied in dev/test; migration
+history bookkeeping still needs verification and no production change was made.
+The privileged BE-4/BE-5 boundaries reject unsupported region/source scope;
+BE-4 also rejects aggregation other than `P1D` and processing versions outside
+the explicit current-version allowlist. BE-5 runs only after BE-4 persisted
+usable data; a genuine no-data result stops the chain without notifying, and a
+failure emits one redacted notification.
 
 Status handling is deliberate: BE-4 reports `success` for new records, for a
 repeat that only skipped duplicates, and for a mixture of both — skipped
@@ -175,17 +183,21 @@ run's status stays a meaningful signal.
 
 The internal-job secret (`BLUE_SENTINEL_INTERNAL_JOB_SECRET`) is checked by a
 shared boundary used by all three privileged entrypoints, before any credential
-is read. `dashboard-api` deliberately does not require it. The
-`scheduled-ingestion` function is server-to-server only and sends no CORS
-headers.
+is read. `dashboard-api` deliberately does not require it. BE-4, BE-5 and
+`scheduled-ingestion` are server-to-server only and send no browser CORS
+headers; OPTIONS remains a no-work preflight for the Edge runtime.
 
 ## Remaining work
 
-- Deployment of DO-3: reviewing and applying the proposed cron migration,
-  configuring Vault secrets, and deploying `scheduled-ingestion`.
+- Deployment of DO-3: production migration review/application, production Vault
+  secrets, and deployment of `scheduled-ingestion`. Dev/test SQL was applied
+  manually; reconcile its migration-history row only after verifying the exact
+  dev/test project and current schema state (see DO-3 runbook).
 - An approved external failure-notification channel. DO-3 ships a log-only
   notifier behind a port, and the dead-man/missed-schedule check is an
-  interface plus a documented read-only query with no external delivery yet.
+  interface plus a documented read-only query over `cron.job_run_details` (run
+  timestamps/status only). It does not cast or interpret `return_message` and
+  does not depend on pg_net response correlation.
 - The authenticated frontend leg of FS-5.
 - Durable ingestion-run and no-usable-data history, once an approved schema is
   available, and an authoritative BE-6 pipeline status based on that history.

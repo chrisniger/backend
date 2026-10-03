@@ -1,8 +1,9 @@
 /**
  * BE-5 live integration suite — development/test Supabase project only.
  *
- * This suite is SKIPPED unless the environment supplies a dev/test project, so
- * it never runs by accident and the ordinary `npm test` result is unaffected.
+ * This suite is SKIPPED unless BE5_LIVE_INTEGRATION=1 is explicitly set. An
+ * enabled run must also name the approved expected dev/test project ref and
+ * exact service URL before any privileged client can be constructed.
  * It is the executable half of `docs/BE-5_LIVE_INTEGRATION_RUNBOOK.md`.
  *
  * What it validates: the proposed V1 schema and its constraints — foreign keys,
@@ -16,7 +17,8 @@
  * NEVER point this at production.
  *
  * Required environment:
- *   BE5_LIVE_SUPABASE_URL, BE5_LIVE_SERVICE_ROLE_KEY, BE5_LIVE_FEATURE_ID,
+ *   BE5_LIVE_INTEGRATION=1, BE5_LIVE_SUPABASE_URL,
+ *   BE5_LIVE_EXPECTED_PROJECT_REF, BE5_LIVE_SERVICE_ROLE_KEY, BE5_LIVE_FEATURE_ID,
  *   BE5_LIVE_PROPERTY_KEY_NDTI, BE5_LIVE_PROPERTY_KEY_NDCI,
  *   BE5_LIVE_PROPERTY_KEY_NDWI
  */
@@ -39,12 +41,24 @@ import {
   PHASE2_INDICATORS,
   type Phase1Indicator,
 } from "../../supabase/functions/baseline-alerts/domain";
+import { assertApprovedDevTestTarget, isLiveWriteOptedIn } from "./live-project-guard";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const url = process.env.BE5_LIVE_SUPABASE_URL;
 const serviceRoleKey = process.env.BE5_LIVE_SERVICE_ROLE_KEY;
 const featureId = process.env.BE5_LIVE_FEATURE_ID;
+const LIVE_OPT_IN = isLiveWriteOptedIn(process.env.BE5_LIVE_INTEGRATION);
+if (LIVE_OPT_IN) {
+  assertApprovedDevTestTarget({
+    url,
+    expectedProjectRef: process.env.BE5_LIVE_EXPECTED_PROJECT_REF,
+    suiteName: "BE-5 live integration",
+  });
+  if (!serviceRoleKey || !featureId) {
+    throw new Error("BE-5 live integration opt-in requires the dev/test service-role key and feature id");
+  }
+}
 
 /**
  * Confirmed Vembanad `observed_property.key` values. Environment overrides are
@@ -56,12 +70,12 @@ const PROPERTY_KEYS: Partial<Record<Phase1Indicator, string>> = {
   water_extent: process.env.BE5_LIVE_PROPERTY_KEY_NDWI ?? "ndwi",
 };
 
-const REGION_KEY = process.env.BE5_LIVE_REGION ?? "vembanad";
-const SOURCE_KEY = process.env.BE5_LIVE_SOURCE ?? "sentinel-2-l2a";
+const REGION_KEY = "vembanad";
+const SOURCE_KEY = "sentinel-2-l2a";
 const REAL_SEASONAL_ENABLED = process.env.BE5_LIVE_REAL_SEASONAL === "1";
 
 const LIVE_READY =
-  Boolean(url && serviceRoleKey && featureId) &&
+  LIVE_OPT_IN && Boolean(url && serviceRoleKey && featureId) &&
   PHASE1_INDICATORS.every((indicator) => Boolean(PROPERTY_KEYS[indicator]));
 
 const OBSERVATION_COLUMNS = "id,property_key,feature_id,source_id,phenomenon_time,value";

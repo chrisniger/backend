@@ -71,32 +71,59 @@ DO-3 is not deployed.
 ## Live-test interpretation
 
 Credentialed suites run only when explicit environment flags are set. This
-prevents accidental remote writes and keeps normal review deterministic. Tracked
-live suites cover BE-4, BE-5, BE-6, and FS-5 and enforce development/test use.
-FS-5 additionally verifies the approved project reference and cleans its
-disposable observation and cascading alert.
+prevents accidental remote writes and keeps normal review deterministic.
+Tracked live suites cover BE-4, BE-5, BE-6, and FS-5 and require explicit
+opt-in. BE-4 and BE-5 additionally require an explicit expected dev/test
+project-ref value and compare it exactly with the canonical project ref parsed
+from `SUPABASE_URL` before constructing privileged clients. An enabled guard
+with missing/malformed/mismatched configuration fails before any remote client
+is created. FS-5 also checks its approved ref and cleans its disposable
+observation and cascading alert.
 
 The tracked FS-5 test asserts that:
 
 - a bounded Copernicus window persists finite NDTI, NDCI, and NDWI;
 - rerunning the window attempts observations but inserts no duplicates;
 - a no-data window reports `no_data` without increasing observation count;
-- BE-5 creates one expected chlorophyll alert and none on reevaluation;
-- BE-6 returns all indicators, finite history, the current reading, and alert;
+- BE-5 evaluates the explicit fixture, creates one expected chlorophyll alert,
+  and creates none on reevaluation;
+- BE-6 returns all indicators, finite history, the fixture in NDCI history,
+  and its alert without assuming the fixture is globally latest;
 - pipeline status remains unknown because run status is not persisted.
 
 These statements describe the tracked acceptance test. An uncredentialed
 `npm run check` reports it as skipped and is not presented as a fresh remote run.
 
+## Targeted DO-3 remediation validation (2026-10-03)
+
+After the earlier 2026-09-29 check, the scoped remediation added regression
+coverage for cron-row timestamp/status classification with arbitrary
+`return_message` values; BE-4/BE-5 Phase 1 request validation; exact dev/test
+project guards; boundary credential redaction; CORS-free internal calls; and
+FS-5 fixture history despite later observations. Final results:
+
+- ESLint: passed.
+- Backend/test TypeScript: passed.
+- Edge/Deno TypeScript: passed.
+- Vitest: 432 passed, 24 skipped, 0 failed across 27 test files. The skipped
+  cases are the explicitly guarded BE-4, BE-5, BE-6, and FS-5 remote tests; no
+  approved live credentials were available.
+
 ## Not yet accepted
 
-- Deployment of DO-3: the proposed cron migration is unapplied, no Vault secrets
-  are configured, and `scheduled-ingestion` is not deployed. The code and its
-  tests are present on this branch.
+- DO-3 is not deployed. The DO-3 SQL was manually applied in development/test
+  with `supabase db query -f`; whether its version is registered in
+  `supabase_migrations.schema_migrations` has not been verified. Production has
+  not been modified, production Vault secrets are not configured, and
+  `scheduled-ingestion` is not deployed. If dev/test migration history is
+  missing after the schema state is verified, consider the history-only
+  `supabase migration repair --status applied 20260929120000 --project-ref
+  "$DEV_PROJECT_REF"` against that exact dev/test project only; this was not run.
 - External failure notification and external dead-man delivery. DO-3 ships a
   log-only notifier behind a port and a dead-man interface plus a documented
   read-only query; both external deliveries await an approved channel.
 - The authenticated frontend leg of FS-5.
 - Durable ingestion-run/no-usable-data history and authoritative BE-6 status.
   Intentionally deferred, so BE-6 pipeline status remains `unknown`.
-- Production deployment of functions or the proposed BE-5 migration.
+- Production deployment of functions or migration. No production migration,
+  seed, credential, or deployment action was performed.

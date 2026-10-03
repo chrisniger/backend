@@ -3,7 +3,9 @@
  *
  * This deliberately persists a maximum of two small historical windows for
  * Vembanad, then reruns one unchanged to prove database idempotency. It is
- * opt-in and must never receive production credentials or a production URL.
+ * gated by BE4_LIVE_PREFLIGHT=1 plus an exact expected dev/test project ref,
+ * and must never receive production credentials or a production URL. Set
+ * BE4_LIVE_EXPECTED_PROJECT_REF to the approved dev/test project ref.
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
@@ -11,12 +13,24 @@ import { createCopernicusIngestionProvider, runIngestion } from "../../supabase/
 import { SupabasePersistenceAdapter, type ObservationInsert, type PersistenceStore, type SceneInsert, type StoreResult } from "../../supabase/functions/copernicus-data/persistence";
 import type { IngestionRequest } from "../../supabase/functions/copernicus-data/domain";
 import { VEMBANAD_BBOX } from "../../supabase/functions/copernicus-data/processing";
+import { assertApprovedDevTestTarget, isLiveWriteOptedIn } from "./live-project-guard";
 
 const url = process.env.BE4_LIVE_SUPABASE_URL;
 const serviceRoleKey = process.env.BE4_LIVE_SERVICE_ROLE_KEY;
 const copernicusClientId = process.env.COPERNICUS_CLIENT_ID;
 const copernicusClientSecret = process.env.COPERNICUS_CLIENT_SECRET;
-const LIVE_READY = Boolean(url && serviceRoleKey && copernicusClientId && copernicusClientSecret);
+const LIVE_OPT_IN = isLiveWriteOptedIn(process.env.BE4_LIVE_PREFLIGHT);
+if (LIVE_OPT_IN) {
+  assertApprovedDevTestTarget({
+    url,
+    expectedProjectRef: process.env.BE4_LIVE_EXPECTED_PROJECT_REF,
+    suiteName: "BE-4 live preflight",
+  });
+  if (!serviceRoleKey || !copernicusClientId || !copernicusClientSecret) {
+    throw new Error("BE-4 live preflight opt-in requires the dev/test service-role and Copernicus credentials");
+  }
+}
+const LIVE_READY = LIVE_OPT_IN && Boolean(url && serviceRoleKey && copernicusClientId && copernicusClientSecret);
 const BACKFILL_ENABLED = process.env.BE4_LIVE_CONTROLLED_BACKFILL === "1";
 const JANUARY_EXTENSION_ENABLED = process.env.BE4_LIVE_JANUARY_EXTENSION === "1";
 const JANUARY_TARGET_ENABLED = process.env.BE4_LIVE_JANUARY_TARGET === "1";
@@ -75,7 +89,7 @@ function request(fromDate: string, toDate: string, maxCloudCoverage = 30): Inges
     toDate,
     aggregationInterval: "P1D",
     maxCloudCoverage,
-    processingVersion: "be4-live-preflight-v1",
+    processingVersion: "do-3-scheduled-v1",
   };
 }
 

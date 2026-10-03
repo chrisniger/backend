@@ -111,23 +111,36 @@ Report:
 ## 9. Remediation Record (2026-09-29)
 
 A read-only audit of the DO-3 commit returned PASS WITH CONDITIONS. The
-conditions were remediated on `feature/do-3-scheduled-ingestion` without
+initial conditions were remediated on `feature/do-3-scheduled-ingestion` without
 redesigning DO-3 and without deploying anything (`npm run check`: 395 passed,
-24 skipped).
+24 skipped). The targeted follow-up remediation is documented separately after
+its checks complete.
 
 | Finding | Resolution |
 |---|---|
 | F-01 status semantics | BE-4 now reports `success` for new, all-duplicate and mixed runs, and exposes created / duplicates-skipped / attempted / unresolved counts. Only genuinely unwritten observations make a run `partial`. |
 | F-02 boundary exceptions | An unexpected exception outside a stage is reported as a failed run and routed through the shared notifier; the HTTP response carries only a redacted message. |
-| F-03 dead-man | `dead-man.ts` provides a health classifier plus a documented read-only query over `cron.job_run_details` / `net._http_response`. External delivery remains pending infrastructure approval. |
+| F-03 dead-man | `dead-man.ts` provides a health classifier plus a read-only `cron.job_run_details` query using run timestamps/status only; no `return_message` cast or `net._http_response` dependency. External delivery remains pending infrastructure approval. |
 | F-04 durable run state | No `ingestion_run` table created. Deferral preserved: BE-6 pipeline status remains `unknown`. |
 | F-05 boundary auth tests | The three privileged entrypoints delegate to one shared request boundary, and its request→response wiring is tested (missing `401`, wrong `401`, unconfigured `500`, valid delegates). |
 | F-06 concurrency | Overlap is documented as intentionally allowed and tested: overlapping runs create no duplicate scenes, observations or alerts, and two failing runs produce two notifications. |
-| F-10 response redaction | The boundary response passes the exception text through the existing redaction utility. |
-| F-11 CORS | `scheduled-ingestion` is server-to-server only and now sends no CORS headers. |
+| F-10 response redaction | BE-4 and BE-5 logs and responses use a shared redactor for credential-shaped values; synthetic service-role, Copernicus, internal-job, Authorization/Bearer, and apikey regressions are covered. |
+| F-11 CORS | BE-4, BE-5, and `scheduled-ingestion` are internal server-to-server endpoints with no approved browser caller; wildcard CORS was removed while POST and no-work OPTIONS behavior remain. |
 | F-12 date-span bound | BE-4 enforces the maximum inclusive date span server-side, aligned with the widest approved scheduled window. |
 
-Still outstanding, and not to be reported as complete: deploying
-`scheduled-ingestion` and applying the cron migration, an approved external
-notification channel, external dead-man delivery, durable ingestion-run history,
-and live dev/test validation of the scheduled run.
+Still outstanding, and not to be reported as complete: production deployment of
+`scheduled-ingestion`/cron, reconciliation of dev/test migration history after
+state verification, an approved external notification channel, external
+dead-man delivery, durable ingestion-run history, and live dev/test validation
+of the scheduled run.
+
+## 10. Targeted remediation (2026-10-03)
+
+The follow-up fixes the return-message cast assumption using timestamp/status
+cron history, adjusts FS-5 to verify its fixture in NDCI history instead of
+assuming global latest, adds explicit expected-ref guards to BE-4/BE-5 live
+tests, locks BE-4/BE-5 Phase 1 scope, redacts boundary errors, and removes
+wildcard CORS from internal endpoints. Local regression result: ESLint,
+backend TypeScript, Edge TypeScript passed; Vitest 432 passed, 24 guarded live
+cases skipped. The guarded remote suites and DO-3 scheduled live run were not
+available and are not claimed as validated.
