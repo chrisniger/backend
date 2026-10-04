@@ -2,203 +2,139 @@
 
 ## Scope
 
-This document describes the backend implemented on this branch: Supabase Edge
-Functions backed by Supabase Postgres/PostGIS, including BE-4 Copernicus
-ingestion, BE-5 seasonal baseline and alerts, BE-6 dashboard reads, the backend
-portion of the FS-5 end-to-end chain, and the DO-3 scheduled-ingestion
-orchestration.
+This document describes the Blue Sentinel Vembanad Phase 1 backend: Supabase
+Postgres/PostGIS, Supabase Edge Functions, BE-4 satellite ingestion, BE-5
+baseline and alert evaluation, BE-6 dashboard reads, the FS-5 backend flow, and
+DO-3 scheduled ingestion. The authenticated frontend leg of FS-5 is separate.
 
-Still not implemented here: the authenticated frontend leg, deployment of the
-scheduled job, and durable ingestion-run history. DO-3's code exists in this
-branch but is **not deployed**. Development/test received the cron migration
-SQL manually with `supabase db query -f`; its migration-history bookkeeping is
-not yet verified. Production has not been modified, production secrets are not
-configured, and no external failure-notification channel is approved. See
-`docs/docs/DO-3_SCHEDULED_INGESTION.md`.
-
-## System flow
+## System Flow
 
 ```text
-Supabase Cron (DO-3 SQL applied manually in dev/test; not applied in production)
-  -> scheduled-ingestion Edge Function (DO-3, internal-job auth)
-     -> copernicus-data Edge Function (BE-4, internal-job auth)
-        -> Copernicus OAuth and Statistics API
-        -> scene and observation rows in Supabase Postgres/PostGIS
-     -> baseline-alerts Edge Function (BE-5, internal-job auth)
-        -> alert_rule and alert rows
-  -> dashboard-api Edge Function (BE-6, read-only, no internal-job secret)
-  -> authenticated frontend leg (remaining FS-5 work)
+Copernicus Sentinel Hub
+  → BE-4 `copernicus-data`
+  → `scene` / `observation` in Supabase Postgres/PostGIS
+  → BE-5 `baseline-alerts`
+  → `alert_rule` / `alert` persistence
+  → BE-6 `dashboard-api`
 ```
 
-Postgres is the system of record for seeded regions, sources, spatial features
-of interest, observed properties, scenes, observations, alert rules, and alerts.
-The existing spatial model is PostGIS-backed. Functions use existing identifiers
-rather than creating or guessing spatial reference data.
+Scheduled path:
 
-Edge entry points form a separate Deno TypeScript graph. Calculation,
-orchestration, and persistence-port modules remain runtime-neutral so the
-implemented logic can be tested without a browser or live database.
+```text
+Supabase Cron (`pg_cron` + `pg_net`)
+  → `scheduled-ingestion`
+  → BE-4 `copernicus-data`
+  → conditional BE-5 `baseline-alerts`
+  → persisted observations / alerts
+  → BE-6 reads latest data
+```
 
-## BE-4: Copernicus ingestion
+Postgres is the system of record for seeded regions, sources, spatial features,
+observed properties, scenes, observations, alert rules, and alerts. Existing
+PostGIS reference data is used; ingestion does not invent spatial reference
+records. Edge entry points run as Deno TypeScript functions. Domain and
+orchestration modules use ports so their behavior can be tested without a live
+provider or database.
+
+## BE-4: Copernicus Ingestion
 
 `copernicus-data` validates a bounded request, obtains a Copernicus
-client-credentials token, calls the Sentinel Hub Statistics API, validates the
-response, classifies usable intervals, and persists Phase 1 values.
+client-credentials token, requests Sentinel-2 statistics, validates usable
+results, computes Phase 1 indices, and persists observations:
 
-The Sentinel-2 evalscript computes:
+- **NDTI:** turbidity indicator.
+- **NDCI:** chlorophyll indicator.
+- **NDWI:** water-extent indicator; it is **not water level**.
 
-- NDTI = `(B04 - B03) / (B04 + B03 + epsilon)`;
-- NDCI = `(B05 - B04) / (B05 + B04 + epsilon)`;
-- NDWI = `(B03 - B08) / (B03 + B08 + epsilon)`.
+The approved BE-4 scope is `region=vembanad`, `source=sentinel-2-l2a`, and
+`aggregation=P1D`. Other region/source or aggregation values are rejected.
+Processing versions are explicitly allowlisted. A BE-4 request may span at
+most 31 inclusive calendar days; scheduled ingestion defaults to 30 days.
 
-These represent turbidity, chlorophyll, and water-extent indicators. NDWI is
-not water level. Required statistics must have positive sample counts and finite
-means. Inputs and calculated results must be finite.
+Empty results, cloud-only/masked intervals, zero usable pixels, or invalid
+statistics produce `no_data`, not fabricated observations. Provider failures
+and persistence failures remain failures, not no-data. Persistence uses
+database-enforced idempotency keys:
 
-Persistence maps domain observations to the confirmed `scene` and `observation`
-contracts. A whole-area feature must already exist. Observed-property keys are
-configured explicitly; unresolved keys are reported and omitted rather than
-invented.
+- Scene: `(region_id, source_id, scene_date)`.
+- Observation: `(property_key, feature_id, source_id, phenomenon_time)`.
 
-### Honest no-data handling
+New, duplicate-only, and mixed new/duplicate persistence can be successful;
+only genuinely unresolved/unwritten observations yield a partial result.
 
-Empty results, masked or cloud-only intervals, zero usable pixels, and invalid
-statistics never become measurements. A no-data run writes no observation: it
-does not substitute zero, `NULL`, stale data, synthetic data, or a partial
-average. Provider and persistence failures remain distinct from no-data.
+## BE-5: Baselines and Alerts
 
-The approved schema has no durable ingestion-run/no-usable-data record. Terminal
-status is returned and safely logged; durable history remains future work.
+`baseline-alerts` is protected by the shared internal-job authentication
+boundary. It uses a seasonal monthly baseline as its primary method,
+pooling eligible observations for the same calendar month over the configured
+prior years. The current observation is excluded from its own baseline. A
+rolling baseline is used only when seasonal history is absent; fallback quality
+is explicit and suppresses alerting. Thin/invalid history, zero variance,
+missing readings, and unresolved properties remain unavailable states. Phase 2
+indicators remain disabled.
 
-### Idempotency
+Alert persistence enforces duplicate protection on
+`(observation_id, rule_id)`, so reevaluation cannot create duplicate alerts.
 
-Database conflict targets provide concurrency-safe idempotency:
+## BE-6: Dashboard API
 
-- scenes: `(region_id, source_id, scene_date)`;
-- observations: `(property_key, feature_id, source_id, phenomenon_time)`.
+`dashboard-api` is a read-only API. It returns persisted readings and alerts,
+validates bounded query parameters, and represents missing or invalid readings
+as unavailable/null rather than zero or synthetic values. Pipeline status
+remains `unknown` with reason `not_persisted` while durable
+`ingestion_run` history is deferred; it does not infer pipeline health from
+observation age.
 
-Scenes upsert on their key. Observation inserts ignore duplicates on their key,
-preserving existing measurements and creation times. There is no application-side
-check-then-insert race.
+## FS-5 Backend Flow
 
-## BE-5: seasonal baseline and alerts
+The backend FS-5 flow exercises Copernicus → BE-4 → persisted observations →
+BE-5 → BE-6. It checks bounded ingestion, duplicate retry, no-data, alert
+creation/deduplication, dashboard data, and cleanup of its deterministic
+fixture. The authenticated browser-to-BE-6 leg is separate from this backend
+flow.
 
-`baseline-alerts` loads current and historical observations, calculates a
-baseline, derives a directional deviation score, evaluates configured rules,
-and persists resulting alerts.
+## DO-3: Scheduled Ingestion
 
-The V1.1 primary method pools valid observations from the same calendar month
-over the previous three years. The shipped minimum is six observations. Mean
-and sample standard deviation form the baseline, and the current observation is
-excluded from its own history.
+DO-3 is implemented and active in the approved dev/test project. Supabase Cron
+uses `pg_cron` and `pg_net` to call the authenticated `scheduled-ingestion`
+function daily at **02:30 UTC** (`30 2 * * *`). It uses fixed scope:
 
-The retained 90-day rolling method is used only when a feature or region has no
-seasonal history. It is reported as `rolling_fallback` with fallback quality.
-Its deviation may be provisional, but it cannot raise an alert. Thin seasonal
-history, zero variance, missing observations, invalid timestamps, and unresolved
-properties remain explicit unavailable states rather than alerts.
+- Region: `vembanad`.
+- Source: `sentinel-2-l2a`.
+- Aggregation: `P1D`.
+- Default inclusive lookback: 30 days; hard maximum: 31 days.
 
-Thresholds are configurable pilot engineering defaults, not calibrated
-environmental limits. Rules upsert by rule ID. Alert uniqueness on
-`(observation_id, rule_id)` prevents duplicates on reevaluation.
+The scheduled function reuses BE-4 and invokes BE-5 only after usable BE-4 data
+has been persisted. A BE-4 no-data result skips BE-5 and creates no synthetic
+observation or alert. BE-4 scene/observation uniqueness and BE-5 alert
+uniqueness make retries and overlapping runs safe; overlapping runs are allowed
+without a lock.
 
-The included BE-5 migration is part of the reviewed implementation.
-Development/test validation does not imply or authorize production deployment.
-It creates `alert_rule` and `alert`, enables row-level security, and deliberately
-adds no browser-facing policy.
+The current notifier is log-only. Dead-man health classification
+(`healthy`, `stale`, `never_run`) and a read-only `cron.job_run_details` query
+exist; external dead-man delivery is not wired. Durable `ingestion_run` state
+and an external failure-notification channel remain deferred/pending approval.
 
-## BE-6: dashboard API
+## Security
 
-`dashboard-api` is read-only. It validates bounded query parameters and builds a
-V1 DTO from region, source, feature, observed-property, observation, and alert
-data. It reports per-indicator and aggregate availability, finite latest/history
-samples, and recent alerts.
+- BE-4, BE-5, and `scheduled-ingestion` require
+  `BLUE_SENTINEL_INTERNAL_JOB_SECRET`; missing/wrong request credentials are
+  rejected, and missing server configuration fails closed.
+- Service-role keys, Copernicus credentials, and internal-job secrets are
+  server-side only.
+- BE-4/BE-5 boundary errors and DO-3 notifications are redacted before they
+  are returned or logged; raw boundary exception text is not logged.
+- BE-4, BE-5, and scheduled-ingestion are server-to-server endpoints without
+  wildcard CORS. BE-6 remains read-only and supports its dashboard caller.
+- Live write suites require explicit opt-in and enforce the approved dev/test
+  project ref before constructing privileged clients.
+- No production project is a default target; production commands must explicitly
+  name their target and require separate authorization.
 
-Pipeline status is deliberately `unknown` with reason source `not_persisted`.
-Without durable run history, the API does not infer health from observation age.
+## Production Prerequisites
 
-## FS-5 backend chain
-
-The backend chain connects BE-4 orchestration and persistence, BE-5 evaluation
-and alert persistence, and BE-6 response assembly. Its opt-in end-to-end test is
-restricted to the approved development/test project. It verifies Copernicus
-ingestion, repeat-run and repeat-alert idempotency, honest no-data behavior, the
-dashboard DTO, and cleanup of its deterministic disposable data.
-
-This is the backend portion of FS-5. The authenticated frontend-to-BE-6 leg
-remains to be implemented and accepted separately.
-
-## Security boundaries
-
-- `copernicus-data`, `baseline-alerts` and `scheduled-ingestion` require the
-  `BLUE_SENTINEL_INTERNAL_JOB_SECRET` internal-job secret, checked against a
-  constant-time comparison by one shared boundary module before any credential
-  is read or any stage is invoked. An unset server secret fails closed (`500`);
-  a missing or wrong secret is `401`. `dashboard-api` is read-only and
-  deliberately does not require it.
-- Copernicus credentials and the Supabase service-role key are server-only and
-  must not be returned, logged, committed, or exposed to browser code.
-- Service-role clients disable session persistence and token refresh.
-- BE-4 and BE-5 boundary responses/logs use the shared redactor for bearer
-  tokens, Authorization headers, service-role keys, Copernicus secrets,
-  internal-job secrets, and apikey values.
-- Missing persistence configuration fails closed; no storage shape is guessed.
-- Alert tables have RLS enabled with no browser policy. BE-6 reads server-side.
-- Edge boundaries validate HTTP methods, shapes, dates, ranges, and limits.
-- The repository has no production project reference. Live tests enforce
-  development/test targets.
-
-## Development/test and production separation
-
-The default suite uses fakes at external provider/database ports and requires no
-credentials. Live BE-4, BE-5, BE-6, and FS-5 tests are opt-in and guarded by
-environment flags and project checks. FS-5 test data is deterministic and
-removed after the run.
-
-Production is neither the default nor an authorized target from this branch.
-Remote commands must name an approved development/test project explicitly. The
-proposed BE-5 migration requires review and development/test validation before
-any deployment decision.
-
-## DO-3: scheduled ingestion
-
-`scheduled-ingestion` runs the approved bounded Phase 1 scope
-(`vembanad` / `sentinel-2-l2a`, `P1D`, 30-day window, cloud ceiling 30) by
-invoking the existing BE-4 and BE-5 boundaries over HTTP with the internal-job
-secret. The DO-3 migration SQL was manually applied in dev/test; migration
-history bookkeeping still needs verification and no production change was made.
-The privileged BE-4/BE-5 boundaries reject unsupported region/source scope;
-BE-4 also rejects aggregation other than `P1D` and processing versions outside
-the explicit current-version allowlist. BE-5 runs only after BE-4 persisted
-usable data; a genuine no-data result stops the chain without notifying, and a
-failure emits one redacted notification.
-
-Status handling is deliberate: BE-4 reports `success` for new records, for a
-repeat that only skipped duplicates, and for a mixture of both — skipped
-duplicates are the database's idempotency guarantee, not a partial write. Only
-observations that could not be written at all (an unresolved
-`observed_property.key`) make a run `partial`. `runIngestion` returns the
-created / duplicates-skipped / attempted / unresolved counts so the scheduled
-run's status stays a meaningful signal.
-
-The internal-job secret (`BLUE_SENTINEL_INTERNAL_JOB_SECRET`) is checked by a
-shared boundary used by all three privileged entrypoints, before any credential
-is read. `dashboard-api` deliberately does not require it. BE-4, BE-5 and
-`scheduled-ingestion` are server-to-server only and send no browser CORS
-headers; OPTIONS remains a no-work preflight for the Edge runtime.
-
-## Remaining work
-
-- Deployment of DO-3: production migration review/application, production Vault
-  secrets, and deployment of `scheduled-ingestion`. Dev/test SQL was applied
-  manually; reconcile its migration-history row only after verifying the exact
-  dev/test project and current schema state (see DO-3 runbook).
-- An approved external failure-notification channel. DO-3 ships a log-only
-  notifier behind a port, and the dead-man/missed-schedule check is an
-  interface plus a documented read-only query over `cron.job_run_details` (run
-  timestamps/status only). It does not cast or interpret `return_message` and
-  does not depend on pg_net response correlation.
-- The authenticated frontend leg of FS-5.
-- Durable ingestion-run and no-usable-data history, once an approved schema is
-  available, and an authoritative BE-6 pipeline status based on that history.
-  This remains intentionally deferred, so BE-6 pipeline status stays `unknown`.
+Production deployment is **not ready**. Before production use, obtain an
+approved production Supabase target and reference-data/seeding plan, official
+Copernicus credentials, production Vault secrets, approval for migration and
+function deployment, an approved external notification channel, and a
+monitoring/rollback plan. Production has not been modified by this branch.

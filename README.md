@@ -9,10 +9,11 @@ This repository does not contain the frontend application. Browser clients must
 use backend APIs rather than importing backend modules or accessing protected
 database tables directly.
 
-## Official documentation
+## Documentation
 
-- [Backend architecture](docs/BACKEND_ARCHITECTURE.md)
-- [Backend validation](docs/BACKEND_VALIDATION.md)
+- [Backend Architecture](docs/BACKEND_ARCHITECTURE.md)
+- [Backend Validation](docs/BACKEND_VALIDATION.md)
+- [DO-3 Scheduled Ingestion](docs/DO-3_SCHEDULED_INGESTION.md)
 
 ## Requirements
 
@@ -43,5 +44,7 @@ restricted to an approved development/test Supabase project.
 
 Production is never the default target. The repository does not pin a production
 project reference in `supabase/config.toml`. Remote Supabase commands must name an
-approved development/test project explicitly. Production deployment, scheduled
-ingestion, and failure notification remain outside this review branch.
+approved development/test project explicitly. Production deployment remains
+gated by the prerequisites documented in
+[Backend Validation](docs/BACKEND_VALIDATION.md) and
+[DO-3 Scheduled Ingestion](docs/DO-3_SCHEDULED_INGESTION.md).
