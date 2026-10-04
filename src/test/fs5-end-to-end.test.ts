@@ -178,8 +178,15 @@ describe.skipIf(!LIVE_READY)("FS-5 backend E2E chain (blue-sentinel-dev_TEST onl
     expect(firstAlert.alertsCreated).toBe(1);
     expect(firstAlert.alerts).toHaveLength(1);
     expect(firstAlert.alerts[0]).toMatchObject({ indicator: "chlorophyll", observationId: FS5_OBSERVATION_ID });
-    expect(firstAlert.indicatorEvaluations.find((evaluation) => evaluation.indicator === "chlorophyll"))
-      .toMatchObject({ evaluated: true, currentValue: 0.5, observedAt: FS5_TARGET_AT });
+    const chlorophyllEvaluation = firstAlert.indicatorEvaluations.find((evaluation) => evaluation.indicator === "chlorophyll");
+    expect(chlorophyllEvaluation?.evaluated).toBe(true);
+    if (chlorophyllEvaluation?.evaluated !== true) {
+      throw new Error("FS-5 chlorophyll fixture was not evaluated");
+    }
+    expect(chlorophyllEvaluation.currentValue).toBe(0.5);
+    // Postgres may serialize the same UTC instant without milliseconds or with
+    // an explicit +00:00 offset; compare instants, not equivalent ISO spellings.
+    expect(Date.parse(chlorophyllEvaluation.observedAt)).toBe(Date.parse(FS5_TARGET_AT));
     const repeatAlert = await runAlertEvaluation({ store: alertStore, config: buildV1Config(), propertyKeys: { turbidity: "ndti", chlorophyll: "ndci", water_extent: "ndwi" } }, { regionKey: REGION, sourceKey: SOURCE, evaluatedAt: FS5_EVALUATED_AT, observationIds: { chlorophyll: FS5_OBSERVATION_ID } });
     expect(repeatAlert.alertsCreated).toBe(0);
     expect(repeatAlert.alertsAlreadyPresent).toBe(1);
