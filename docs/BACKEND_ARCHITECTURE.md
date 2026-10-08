@@ -85,6 +85,13 @@ remains `unknown` with reason `not_persisted` while durable
 `ingestion_run` history is deferred; it does not infer pipeline health from
 observation age.
 
+BE-10 adds credit freshness without changing the DTO's existing meaning.
+The response carries `pipeline.creditExhausted`, `pipeline.budget`, and a
+per-indicator `availability.unavailableReason` of `"credit_exhausted"` when the
+current period has a recorded exhaustion gap. These are read from persisted
+budget state; when the credit-status reader is absent or the budget tables are
+not deployed, the dashboard behaves exactly as before.
+
 ## FS-5 Backend Flow
 
 The backend FS-5 flow exercises Copernicus → BE-4 → persisted observations →
@@ -114,6 +121,65 @@ The current notifier is log-only. Dead-man health classification
 (`healthy`, `stale`, `never_run`) and a read-only `cron.job_run_details` query
 exist; external dead-man delivery is not wired. Durable `ingestion_run` state
 and an external failure-notification channel remain deferred/pending approval.
+
+## BE-10: Copernicus Credit Budget Management
+
+`copernicus-data` consults an isolated budget guard immediately before its
+single chargeable Copernicus Statistical API request:
+
+```text
+BE-4 run
+  → reserve capacity (atomic, policy-locked)
+  → allowed? → provider Statistics request → reconcile + usage record
+             → denied  → credit_exhausted (or a configuration failure)
+```
+
+**Measurement unit.** The CDSE Statistical API returns no per-call cost and the
+provider bills processing units server-side, so the guard counts **requests** as
+a provisional protection mechanism and never presents a request count as an
+actual credit cost. Usage records keep `provider_reported_cost` nullable with
+`cost_unit`/`cost_provenance`.
+
+**Configuration (AC2).** The ceiling is a row in `public.budget_policy`, not an
+Edge secret, so it changes without a redeploy. The active policy is the newest
+`active` row with `effective_from <= now()`. The migration seeds a conservative
+dev/test placeholder (10 requests/day); the real pilot value is a data change.
+
+**Persistence (AC1).** `public.copernicus_usage` is append-only (a trigger
+rejects update/delete) and records the attempt instant, region/source, polygon
+reference and geometry snapshot, request id, outcome, HTTP status, request and
+response payload sizes, nullable provider cost with provenance, reserved and
+consumed units, failure class and run reference. No credential, token or header
+is stored. A timeout still writes a row, so an ambiguous attempt is never
+silently erased.
+
+**Concurrency.** `public.reserve_budget(...)` is `SECURITY DEFINER` and locks the
+active policy row before it reads the committed counter and inserts, so
+overlapping manual BE-4 and scheduled DO-3 runs cannot exceed the ceiling. The
+counter is the sum of `reserved_units` over reservations in `reserved` or
+`consumed` state; `public.reconcile_budget(...)` settles a reservation and only
+transitions from `reserved`.
+
+**Accounting.** A 2XX success consumes its reservation. A definitive non-2XX
+response, and a pre-call configuration/authentication failure, release it. A
+timeout, transport error or unusable 2XX response is recorded as uncertain and
+**retains** the reservation, because the provider may have executed a billable
+request.
+
+**Exhaustion (AC3).** Exhaustion returns a distinct `credit_exhausted` BE-4
+result, writes no observation, and records one `public.copernicus_credit_gap` row
+per affected indicator with the last successful update timestamp. It is
+distinguishable from `no_data` (cloud/no usable pixels) and from a provider
+failure. A new UTC period or a changed ceiling resumes ingestion. A missing or
+inactive policy fails closed with a `configuration` error rather than issuing
+uncapped requests.
+
+**Notifications (AC5).** `public.budget_notification` holds delivery/dedup state
+with a unique `dedup_key`, so a threshold is delivered at most once per period.
+The admin 70% notice and the user-facing stale-data notice are separate. **No
+external channel or recipient mechanism is approved:** the shipped sink is
+log-only and every payload is marked `delivery: "log_only"`. External delivery
+is **BLOCKED** pending an approved channel.
 
 ## Security
 

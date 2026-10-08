@@ -12,12 +12,20 @@
 
 import type {
   DomainObservation,
+  IngestionCreditExhaustedResult,
   IngestionFailedResult,
   IngestionNoDataResult,
   IngestionRequest,
   IngestionSuccessResult,
   Phase1Indicator,
 } from "./domain.ts";
+
+/** Every terminal BE-4 result shape a persistence run can complete with. */
+export type PersistableIngestionResult =
+  | IngestionSuccessResult
+  | IngestionNoDataResult
+  | IngestionFailedResult
+  | IngestionCreditExhaustedResult;
 
 /**
  * Confirmed unique key on `public.scene`. Repeated ingestion of the same
@@ -114,7 +122,7 @@ export interface IngestionPersistenceAdapter {
   ): Promise<PersistenceWriteSummary>;
   completeRun(
     run: PersistenceRunHandle,
-    result: IngestionSuccessResult | IngestionNoDataResult | IngestionFailedResult,
+    result: PersistableIngestionResult,
     summary?: PersistenceWriteSummary,
   ): Promise<void>;
 }
@@ -300,7 +308,7 @@ export class SupabasePersistenceAdapter implements IngestionPersistenceAdapter {
 
   async completeRun(
     run: PersistenceRunHandle,
-    result: IngestionSuccessResult | IngestionNoDataResult | IngestionFailedResult,
+    result: PersistableIngestionResult,
     summary?: PersistenceWriteSummary,
   ): Promise<void> {
     console.info("[BE-4] ingestion run outcome retained for the pending run-status design", {
@@ -312,6 +320,9 @@ export class SupabasePersistenceAdapter implements IngestionPersistenceAdapter {
       unresolvedIndicators: summary?.unresolvedIndicators ?? [],
       ...(result.status === "no_data" ? { noDataReason: result.noDataReason } : {}),
       ...(result.status === "failed" ? { errorCategory: result.failure.category } : {}),
+      ...(result.status === "credit_exhausted"
+        ? { reason: result.reason, budgetSnapshot: result.budgetSnapshot }
+        : {}),
     });
   }
 
@@ -352,7 +363,7 @@ export class UnconfiguredPersistenceAdapter implements IngestionPersistenceAdapt
 
   async completeRun(
     _run: PersistenceRunHandle,
-    _result: IngestionSuccessResult | IngestionNoDataResult | IngestionFailedResult,
+    _result: PersistableIngestionResult,
     _summary?: PersistenceWriteSummary,
   ): Promise<void> {
     throw new PersistenceNotConfiguredError();

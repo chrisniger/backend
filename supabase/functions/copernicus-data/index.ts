@@ -28,10 +28,24 @@ import {
   type IngestionPersistenceAdapter,
 } from "./persistence.ts";
 import { createSupabasePersistenceStore } from "./supabase-store.ts";
+import {
+  createSupabaseBudgetStore,
+  createSupabaseLatestObservationLookup,
+} from "./supabase-budget-store.ts";
+import { createBudgetGuard, type BudgetGuard } from "./budget-guard.ts";
+import { persistCreditExhaustionGaps, type LatestObservationLookup } from "./budget-gap.ts";
+import {
+  evaluateBudgetNotifications,
+  LoggingBudgetNotificationSink,
+} from "./budget-notifications.ts";
+import type { BudgetStore } from "./budget-store.ts";
 import { parseIngestionRequest } from "./request.ts";
 
 // Server-to-server only: no browser CORS permissions are advertised.
 const boundaryHeaders: Record<string, string> = {};
+
+/** Log-only today; replace when an external notification channel is approved. */
+const budgetNotificationSink = new LoggingBudgetNotificationSink();
 
 /**
  * Confirmed `observed_property.key` values for the active Phase 1 indicators.
@@ -78,6 +92,42 @@ function resolvePersistence(): IngestionPersistenceAdapter {
   });
 }
 
+/**
+ * BE-10 dependencies resolved from the same server configuration as BE-4
+ * persistence: the budget store, the guard that reserves against it, and the
+ * latest-observation reader used when recording a credit_exhausted gap.
+ */
+interface BudgetDependencies {
+  store: BudgetStore;
+  guard: BudgetGuard;
+  latest: LatestObservationLookup;
+}
+
+/**
+ * Builds the credit budget dependencies for the confirmed schema.
+ *
+ * The guard reads the active policy from `budget_policy` at request time and
+ * reserves capacity atomically before the chargeable request. It is absent only
+ * when Supabase server configuration is missing, and in that case persistence
+ * already fails the run closed before any provider call.
+ */
+function resolveBudget(): BudgetDependencies | undefined {
+  const url = Deno.env.get("SUPABASE_URL");
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !serviceRoleKey) return undefined;
+
+  const store = createSupabaseBudgetStore(url, serviceRoleKey);
+  return {
+    store,
+    guard: createBudgetGuard(store),
+    latest: createSupabaseLatestObservationLookup(
+      url,
+      serviceRoleKey,
+      readObservedPropertyKeys((name) => Deno.env.get(name)),
+    ),
+  };
+}
+
 async function runIngestionRequest(req: Request): Promise<Response> {
   let parsingRequest = false;
   try {
@@ -103,9 +153,45 @@ async function runIngestionRequest(req: Request): Promise<Response> {
     parsingRequest = false;
     const provider = createCopernicusIngestionProvider({ clientId, clientSecret });
     const persistence = resolvePersistence();
-    const result = await runIngestion(request, provider, persistence);
+    const budget = resolveBudget();
+    const result = await runIngestion(request, provider, persistence, budget?.guard);
 
     console.info("[BE-4] ingestion result", safeIngestionLog(result));
+
+    // A credit_exhausted run records one explicit gap per affected indicator, so
+    // exhausted-budget missing data is distinguishable from cloud/no-data and
+    // provider failure and the last successful update is preserved. No
+    // observation is written for the gap.
+    if (result.status === "credit_exhausted" && budget && result.budgetSnapshot.policyId) {
+      try {
+        await persistCreditExhaustionGaps(budget.store, budget.latest, {
+          policyId: result.budgetSnapshot.policyId,
+          accountingPeriod: result.budgetSnapshot.accountingPeriod ?? "",
+          regionKey: result.request.regionKey,
+          sourceKey: result.request.sourceKey,
+          indicators: result.affectedIndicators,
+          budgetSnapshot: { ...result.budgetSnapshot },
+          detectedAt: new Date().toISOString(),
+        });
+      } catch {
+        console.error("[BE-4] credit exhaustion gaps could not be recorded");
+      }
+    }
+
+    // Evaluate the 70% admin threshold and the exhaustion notice from persisted
+    // accounting. Delivery is log-only: no external channel is approved yet.
+    if (budget) {
+      try {
+        await evaluateBudgetNotifications(budget.store, budgetNotificationSink, {
+          now: new Date(),
+          environment: Deno.env.get("BLUE_SENTINEL_ENVIRONMENT")?.trim() || "be4",
+          regionKey: request.regionKey,
+          sourceKey: request.sourceKey,
+        });
+      } catch {
+        console.error("[BE-4] budget notification evaluation failed");
+      }
+    }
 
     if (result.status === "failed") {
       const safeFailure = safeBoundaryError(new Error(result.failure.message));

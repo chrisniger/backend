@@ -14,7 +14,7 @@ import type {
   FeatureRow,
   ObservationRow,
 } from "../../supabase/functions/dashboard-api/dashboard-store";
-import type { Phase1PropertyKey } from "../../supabase/functions/dashboard-api/domain";
+import type { CreditStatusReader, Phase1PropertyKey } from "../../supabase/functions/dashboard-api/domain";
 
 const NOW = "2026-01-31T00:00:00.000Z";
 const FEATURE_A = "feature-a";
@@ -66,7 +66,7 @@ describe("BE-6 dashboard API service", () => {
     const result = await loadDashboard(store, request());
 
     expect(result.availability).toBe("available");
-    expect(result.pipeline).toEqual({ status: "unknown", latestObservationAt: "2026-01-12T00:00:00.000Z", unavailableReason: null, reasonSource: "not_persisted" });
+    expect(result.pipeline).toEqual({ status: "unknown", latestObservationAt: "2026-01-12T00:00:00.000Z", unavailableReason: null, reasonSource: "not_persisted", creditExhausted: false, budget: null });
     expect(result.features[0].indicators.map((item) => item.key)).toEqual(["ndti", "ndci", "ndwi"]);
     expect(result.features[0].indicators[2].label).toBe("Water Extent");
     expect(result.features[0].indicators[0].latest).toMatchObject({ value: 0.25, sourceId: "sentinel-2-l2a", validFraction: null });
@@ -146,6 +146,49 @@ describe("BE-6 dashboard API service", () => {
     const store = new FakeDashboardStore();
     store.error = { message: "connection refused" };
     await expect(loadDashboard(store, request())).rejects.toThrow(DashboardDataError);
+  });
+
+  it("exposes credit_exhausted freshness for an exhausted-budget indicator", async () => {
+    const store = new FakeDashboardStore();
+    store.latest = [observation({ property_key: "ndci" }), observation({ id: "ndwi-latest", property_key: "ndwi" })];
+    const creditStatus: CreditStatusReader = {
+      async currentStatus() {
+        return {
+          policyId: "policy-1",
+          accountingPeriod: "2026-01-31",
+          limitValue: 10,
+          committedUnits: 10,
+          usagePercent: 100,
+          exhaustedIndicators: ["ndti"],
+        };
+      },
+    };
+
+    const result = await loadDashboard(store, request(), creditStatus);
+
+    expect(result.pipeline.creditExhausted).toBe(true);
+    expect(result.pipeline.budget).toMatchObject({ policyId: "policy-1", committedUnits: 10, usagePercent: 100 });
+    const ndti = result.features[0].indicators.find((indicator) => indicator.key === "ndti");
+    // No reading exists and the reason is the exhausted budget, not a cloud gap.
+    expect(ndti?.availability).toEqual({ status: "unavailable", unavailableReason: "credit_exhausted" });
+    const ndci = result.features[0].indicators.find((indicator) => indicator.key === "ndci");
+    expect(ndci?.availability.unavailableReason).toBeNull();
+  });
+
+  it("degrades to no credit status when the reader fails", async () => {
+    const store = new FakeDashboardStore();
+    store.latest = [observation()];
+    const failing: CreditStatusReader = {
+      async currentStatus() {
+        throw new Error("budget tables are not deployed");
+      },
+    };
+
+    const result = await loadDashboard(store, request(), failing);
+
+    expect(result.pipeline.creditExhausted).toBe(false);
+    expect(result.pipeline.budget).toBeNull();
+    expect(result.availability).toBe("partial");
   });
 
   it("rejects non-finite stored values instead of presenting them as readings", async () => {

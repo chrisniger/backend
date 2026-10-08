@@ -55,7 +55,13 @@ export interface ScheduledRunDependencies {
 }
 
 /** How a stage response is classified before any chaining decision. */
-type StageKind = "success" | "partial" | "no_data" | "failed" | "transport";
+type StageKind =
+  | "success"
+  | "partial"
+  | "no_data"
+  | "credit_exhausted"
+  | "failed"
+  | "transport";
 
 function classifyStage(response: StageResponse): StageKind {
   // A stage that never answered is a transport failure, not a domain result.
@@ -64,6 +70,8 @@ function classifyStage(response: StageResponse): StageKind {
   if (response.status === "success") return "success";
   if (response.status === "partial") return "partial";
   if (response.status === "no_data") return "no_data";
+  // BE-10 budget exhaustion is an operational outcome, not a provider failure.
+  if (response.status === "credit_exhausted") return "credit_exhausted";
 
   // Anything else — an error body, a non-2xx status, or a 2xx with no
   // recognised domain status — is treated as a failure rather than assumed
@@ -258,6 +266,13 @@ export async function runScheduledIngestion(
     );
     await notifyFailure(deps, run);
     return run;
+  }
+
+  // Budget exhausted: BE-4 correctly skipped the provider call, so there is no
+  // new observation for BE-5 to evaluate. Like no-data this is an operational
+  // outcome, not a Copernicus outage, and it is not notified as a failure.
+  if (be4Kind === "credit_exhausted") {
+    return result("credit_exhausted", scope, startedAt, completedAt(), stages, null);
   }
 
   // No usable satellite data: BE-4 wrote no observation, so there is nothing

@@ -18,7 +18,7 @@ import {
 import {
   buildStatsPayload,
   type CopernicusClientOptions,
-  fetchStats,
+  fetchStatsWithMetrics,
   getAccessToken,
 } from "./client.ts";
 import {
@@ -36,6 +36,15 @@ import {
   type PersistenceRunHandle,
   type PersistenceWriteSummary,
 } from "./persistence.ts";
+import type { BudgetReservation, BudgetReservationOutcome } from "./budget-domain.ts";
+import {
+  attemptFromProviderFailure,
+  createRequestId,
+  successfulAttempt,
+  type BudgetGuard,
+  type BudgetRequestContext,
+  type StatisticalAttemptOutcome,
+} from "./budget-guard.ts";
 
 /** Evalscript output index that carries each Phase 1 indicator. */
 const INDICATOR_BAND = {
@@ -60,7 +69,7 @@ export function createCopernicusIngestionProvider(
   return {
     async fetchStatistics(request) {
       const token = await getAccessToken(options.clientId, options.clientSecret, options);
-      const response = await fetchStats(
+      const stats = await fetchStatsWithMetrics(
         token,
         buildStatsPayload({
           bbox: request.bbox,
@@ -71,7 +80,14 @@ export function createCopernicusIngestionProvider(
         }),
         options,
       );
-      return { response };
+      return {
+        response: stats.response,
+        metrics: {
+          requestBytes: stats.metrics.requestBytes,
+          responseBytes: stats.metrics.responseBytes,
+          httpStatus: stats.metrics.httpStatus,
+        },
+      };
     },
   };
 }
@@ -211,15 +227,86 @@ function failureResult(request: IngestionRequest, error: unknown): IngestionFail
   };
 }
 
+/** Queried polygon identifier used by the only Phase 1 spatial target. */
+const WHOLE_AREA_POLYGON_REF = "whole_area";
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error && error.message.length > 0
+    ? error.message
+    : "BE-4 budget check failed";
+}
+
+/**
+ * Maps a denied budget check onto the BE-4 result contract.
+ *
+ * Exhaustion becomes `credit_exhausted` (a normal operational outcome), while a
+ * missing policy becomes a `configuration` failure: the guard fails closed
+ * rather than silently issuing uncapped requests.
+ */
+function budgetDeniedResult(
+  request: IngestionRequest,
+  decision: Extract<BudgetReservationOutcome, { granted: false }>,
+): IngestionResult {
+  if (decision.reason === "not_configured") {
+    return {
+      status: "failed",
+      request,
+      observations: [],
+      recordsProcessed: 0,
+      failure: {
+        category: "configuration",
+        message: "BE-10 credit budget policy is not configured",
+      },
+    };
+  }
+
+  return {
+    status: "credit_exhausted",
+    request,
+    observations: [],
+    recordsProcessed: 0,
+    reason: "exhausted",
+    affectedIndicators: [...PHASE1_INDICATORS],
+    budgetSnapshot: decision.snapshot,
+  };
+}
+
+/**
+ * Settles budget accounting without overriding the science result.
+ *
+ * A failed accounting write is logged rather than thrown: the provider outcome
+ * and any observations are still valid, and a retained reservation is the
+ * conservative failure mode.
+ */
+async function settleSafely(
+  budget: BudgetGuard,
+  context: BudgetRequestContext,
+  reservation: BudgetReservation,
+  attempt: StatisticalAttemptOutcome,
+): Promise<void> {
+  try {
+    await budget.settle(context, reservation, attempt);
+  } catch {
+    console.error("[BE-4] budget accounting could not be recorded", {
+      outcome: attempt.outcome,
+    });
+  }
+}
+
 /**
  * Runs provider retrieval and processing, then hands the domain result to the
  * persistence boundary. No database write happens before the adapter is given
  * the result, and no-data never produces fabricated indicator values.
+ *
+ * When a budget guard is supplied (the production path), capacity is reserved
+ * atomically before the single chargeable request and reconciled afterwards. A
+ * denied reservation skips the provider call entirely.
  */
 export async function runIngestion(
   request: IngestionRequest,
   provider: IngestionProvider,
   persistence: IngestionPersistenceAdapter,
+  budget?: BudgetGuard,
 ): Promise<IngestionResult> {
   let run: PersistenceRunHandle;
 
@@ -231,8 +318,64 @@ export async function runIngestion(
     return result;
   }
 
+  // --- budget gate: reserve before the single chargeable request ----------
+  let budgetContext: BudgetRequestContext | null = null;
+  let reservation: BudgetReservation | null = null;
+
+  if (budget) {
+    budgetContext = {
+      requestId: createRequestId(),
+      regionKey: request.regionKey,
+      sourceKey: request.sourceKey,
+      polygonRef: WHOLE_AREA_POLYGON_REF,
+      geometrySnapshot: {
+        bbox: request.bbox,
+        fromDate: request.fromDate,
+        toDate: request.toDate,
+      },
+      runReference: run.opaqueId,
+      now: new Date(),
+    };
+
+    let decision: BudgetReservationOutcome;
+    try {
+      decision = await budget.authorize(budgetContext);
+    } catch (error) {
+      const result = failureResult(request, new PersistenceError(errorMessage(error)));
+      console.error("[BE-4] budget check could not complete", { category: result.failure.category });
+      return result;
+    }
+
+    if (decision.granted === false) {
+      const result = budgetDeniedResult(request, decision);
+      try {
+        await persistence.completeRun(run, result);
+      } catch {
+        console.error("[BE-4] failed to record the budget-guarded outcome");
+      }
+      console.warn("[BE-4] chargeable request skipped by the budget guard", {
+        reason: decision.reason,
+      });
+      return result;
+    }
+
+    reservation = decision.reservation;
+  }
+
+  // Guards against settling the same attempt twice if a later processing or
+  // persistence step throws after the provider call returned.
+  let attemptSettled = false;
+
   try {
     const providerResult = await provider.fetchStatistics(request);
+
+    // A 2XX Statistics response consumes quota even when the imagery is
+    // unusable, so the attempt is settled as soon as the call returns.
+    if (budget && budgetContext && reservation) {
+      await settleSafely(budget, budgetContext, reservation, successfulAttempt(providerResult.metrics));
+      attemptSettled = true;
+    }
+
     const response = validateStatsResponse(providerResult.response);
     const availability = evaluateDataAvailability(response);
 
@@ -278,6 +421,11 @@ export async function runIngestion(
     });
     return result;
   } catch (error) {
+    // Settle the reservation from the failure classification unless the success
+    // path (or an earlier error) already recorded it.
+    if (!attemptSettled && budget && budgetContext && reservation) {
+      await settleSafely(budget, budgetContext, reservation, attemptFromProviderFailure(error));
+    }
     const result = failureResult(request, error);
     try {
       await persistence.completeRun(run, result);
@@ -313,6 +461,12 @@ export function safeIngestionLog(result: IngestionResult): Record<string, unknow
     // Created / duplicate / attempted / genuine-failure counts let an operator
     // see that an all-duplicates run is an idempotent no-op, not a partial.
     log.persistence = result.persistence;
+  }
+
+  if (result.status === "credit_exhausted") {
+    log.reason = result.reason;
+    log.affectedIndicators = result.affectedIndicators;
+    log.budgetSnapshot = result.budgetSnapshot;
   }
 
   return log;

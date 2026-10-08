@@ -43,6 +43,33 @@ regression coverage (`do3-auth-boundary.test.ts`: 25 tests;
 `do3-concurrency.test.ts`: 4 tests). These tests validate shared boundary
 wiring and concurrent idempotency; they are separate from the four live suites.
 
+## BE-10 Validation
+
+BE-10 (Copernicus credit budget management) is validated locally. No live
+database work was performed for BE-10 because its migration is not applied to any
+project.
+
+- Fresh `npm run check`: ESLint passed; backend TypeScript passed; Edge/Deno
+  TypeScript passed; Vitest **498 passed, 24 skipped, 0 failed** (34 test files:
+  31 passed, 3 guarded-live files skipped).
+- New BE-10 coverage: budget domain helpers (16), store contract including
+  concurrent reservation (17), guard with BE-4 integration and DO-3 handling (9),
+  credit gaps (4), notifications (7), migration structure (10), and end-to-end
+  exhaustion/recovery (1).
+- The migration is additive. Its structural test asserts the five tables, the
+  RLS-with-no-policy posture, the unique keys, exactly two `SECURITY DEFINER`
+  functions, the append-only usage trigger, and the seeded conservative
+  placeholder; it also asserts no existing table is altered or dropped.
+- An exhausted budget skips the provider call, writes no observation, records one
+  `credit_exhausted` gap per affected indicator, and resumes on a new UTC period.
+- Live dev/test validation of BE-10 is **NOT TESTED**: it requires the BE-10
+  migration applied to `blue-sentinel-dev_TEST` and an approved budget policy,
+  which this branch does not apply. The live FS-5 budget leg is not run either;
+  the local end-to-end exhaustion/recovery test stands in for it.
+- External notification delivery is **BLOCKED**: no channel or recipient
+  mechanism is approved, so only the boundary, dedup state and log-only sink are
+  implemented.
+
 ## DO-3 State
 
 - The dev/test cron migration history is reconciled for version `20260929120000`;
@@ -63,6 +90,9 @@ wiring and concurrent idempotency; they are separate from the four live suites.
 - Team review: **READY**.
 - Merge to develop: **READY**.
 - Production deployment: **NOT READY**.
+- BE-10 notification delivery: **BLOCKED** on an approved external channel.
+- BE-10 migration: **NOT APPLIED** to any project; dev/test application and live
+  budget validation are pending authorization.
 
 Production readiness still requires an approved production target and
 reference-data plan, official Copernicus credentials, production Vault secrets,

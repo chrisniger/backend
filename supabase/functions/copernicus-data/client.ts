@@ -169,17 +169,39 @@ export async function getAccessToken(
   return data.access_token;
 }
 
-export async function fetchStats(
+/** Payload sizes and status of one Statistics attempt, for BE-10 usage records. */
+export interface StatsFetchMetrics {
+  requestBytes: number;
+  responseBytes: number;
+  httpStatus: number;
+}
+
+function byteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+/**
+ * Issues the Statistics request and reports the payload sizes alongside the
+ * validated response.
+ *
+ * BE-10 logs request/response bytes as a cost proxy because the API does not
+ * expose a per-call cost. The body is read as text once so its length is known
+ * before it is parsed; a 2XX with an unreadable or invalid body is reported as
+ * `invalid_response`, which the budget guard treats as a possibly-billable
+ * outcome rather than a free one.
+ */
+export async function fetchStatsWithMetrics(
   token: string,
   payload: object,
   options: CopernicusClientOptions = {},
-): Promise<ProcessApiResponse> {
+): Promise<{ response: ProcessApiResponse; metrics: StatsFetchMetrics }> {
   if (!token) {
     throw new CopernicusProviderError("configuration", "Copernicus access token is required");
   }
 
   const fetcher = options.fetcher ?? fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const requestBody = JSON.stringify(payload);
 
   let response: Response;
   try {
@@ -193,7 +215,7 @@ export async function fetchStats(
           "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: JSON.stringify(payload),
+        body: requestBody,
       },
       timeoutMs,
     );
@@ -210,21 +232,45 @@ export async function fetchStats(
     );
   }
 
+  let raw: string;
+  try {
+    raw = await response.text();
+  } catch {
+    throw new CopernicusProviderError("invalid_response", "Copernicus Statistics response could not be read");
+  }
+
   let body: unknown;
   try {
-    body = await response.json();
+    body = JSON.parse(raw);
   } catch {
     throw new CopernicusProviderError("invalid_response", "Copernicus Statistics response was not valid JSON");
   }
 
   try {
-    return validateStatsResponse(body);
+    const validated = validateStatsResponse(body);
+    return {
+      response: validated,
+      metrics: {
+        requestBytes: byteLength(requestBody),
+        responseBytes: byteLength(raw),
+        httpStatus: response.status,
+      },
+    };
   } catch (error) {
     if (error instanceof InvalidProviderResponseError) {
       throw new CopernicusProviderError("invalid_response", safeProviderMessage(error.message));
     }
     throw error;
   }
+}
+
+/** Validated Statistics response only; retained for the existing BE-4 callers. */
+export async function fetchStats(
+  token: string,
+  payload: object,
+  options: CopernicusClientOptions = {},
+): Promise<ProcessApiResponse> {
+  return (await fetchStatsWithMetrics(token, payload, options)).response;
 }
 
 export function logProviderError(error: unknown): void {

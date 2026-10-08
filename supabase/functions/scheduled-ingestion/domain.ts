@@ -19,8 +19,17 @@ export type ScheduledStage = "be4" | "be5" | "boundary";
  * `no_usable_data` is deliberately distinct from `failed`: Copernicus returning
  * no usable imagery is an operational outcome, not a system fault
  * (`docs/docs/DO-3_SCHEDULED_INGESTION.md` §3.9).
+ *
+ * `credit_exhausted` (BE-10) is likewise not a failure: the BE-4 request was
+ * skipped because the Copernicus budget is used up, which must not be reported
+ * as a provider outage and must not trigger BE-5 on missing data.
  */
-export type ScheduledRunStatus = "success" | "partial" | "no_usable_data" | "failed";
+export type ScheduledRunStatus =
+  | "success"
+  | "partial"
+  | "no_usable_data"
+  | "credit_exhausted"
+  | "failed";
 
 /** The approved, bounded ingestion scope a scheduled run uses. */
 export interface ScheduledScope {

@@ -12,6 +12,13 @@ export type Phase1PropertyKey = (typeof PHASE1_PROPERTIES)[number];
 export type AvailabilityStatus = "available" | "partial" | "unavailable";
 export type IndicatorAvailabilityStatus = "available" | "unavailable";
 
+/**
+ * Why an indicator has no fresh reading. `credit_exhausted` is distinct from a
+ * cloud/no-data gap and from a provider failure: the request was deliberately
+ * skipped because the Copernicus budget is used up.
+ */
+export type IndicatorUnavailableReason = "credit_exhausted";
+
 export interface DashboardRequest {
   regionId: string;
   sourceId?: string;
@@ -36,7 +43,10 @@ export interface IndicatorDto {
   formulaRef: string;
   unit: "index";
   direction: 1;
-  availability: { status: IndicatorAvailabilityStatus; unavailableReason: null };
+  availability: {
+    status: IndicatorAvailabilityStatus;
+    unavailableReason: IndicatorUnavailableReason | null;
+  };
   latest: ObservationDto | null;
   history: readonly ObservationDto[];
 }
@@ -65,6 +75,35 @@ export interface AlertDto {
   sourceId: string | null;
 }
 
+/** Period budget status exposed read-only; never a fabricated reading. */
+export interface DashboardBudgetStatus {
+  policyId: string;
+  accountingPeriod: string;
+  limitValue: number;
+  committedUnits: number;
+  usagePercent: number;
+}
+
+/**
+ * Read-only credit freshness the dashboard reports.
+ *
+ * The reader is optional: when it is absent, or the budget tables are not
+ * deployed, the dashboard behaves exactly as before.
+ */
+export interface CreditStatus {
+  policyId: string;
+  accountingPeriod: string;
+  limitValue: number;
+  committedUnits: number;
+  usagePercent: number;
+  /** Indicators with a recorded credit_exhausted gap for the current period. */
+  exhaustedIndicators: readonly Phase1PropertyKey[];
+}
+
+export interface CreditStatusReader {
+  currentStatus(now: string): Promise<CreditStatus | null>;
+}
+
 export interface DashboardResponse {
   version: "v1";
   generatedAt: string;
@@ -76,6 +115,9 @@ export interface DashboardResponse {
     latestObservationAt: string | null;
     unavailableReason: null;
     reasonSource: "not_persisted";
+    /** True when the current period has a credit_exhausted gap. */
+    creditExhausted: boolean;
+    budget: DashboardBudgetStatus | null;
   };
   features: readonly FeatureDto[];
   alerts: readonly AlertDto[];

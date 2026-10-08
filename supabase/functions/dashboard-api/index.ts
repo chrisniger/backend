@@ -2,6 +2,7 @@
 
 import { DashboardDataError, DashboardNotFoundError, DashboardRequestError, loadDashboard, parseDashboardRequest } from "./dashboard-service.ts";
 import { createSupabaseDashboardStore } from "./supabase-dashboard-store.ts";
+import { createSupabaseCreditStatusReader } from "./supabase-credit-status.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -20,7 +21,11 @@ Deno.serve(async (request) => {
     const url = Deno.env.get("SUPABASE_URL");
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     if (!url || !serviceRoleKey) return json({ error: "Supabase server configuration is not set", errorCode: "configuration" }, 500);
-    const result = await loadDashboard(createSupabaseDashboardStore(url, serviceRoleKey), parseDashboardRequest(new URL(request.url)));
+    const result = await loadDashboard(
+      createSupabaseDashboardStore(url, serviceRoleKey),
+      parseDashboardRequest(new URL(request.url)),
+      createSupabaseCreditStatusReader(url, serviceRoleKey),
+    );
     return json(result);
   } catch (error) {
     if (error instanceof DashboardRequestError) return json({ error: error.message, errorCode: "validation" }, 400);

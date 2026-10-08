@@ -11,9 +11,12 @@ import {
   PHASE1_PROPERTIES,
   propertyDetails,
   type AlertDto,
+  type CreditStatus,
+  type CreditStatusReader,
   type DashboardRequest,
   type DashboardResponse,
   type ObservationDto,
+  type Phase1PropertyKey,
 } from "./domain.ts";
 import type { AlertRow, DashboardStore, ObservationRow } from "./dashboard-store.ts";
 
@@ -136,8 +139,20 @@ function optionalData<T>(result: { data: T | null; error: { message: string } | 
   return result.data;
 }
 
-/** Assembles one stable, read-only dashboard response from current persisted contracts. */
-export async function loadDashboard(store: DashboardStore, request: DashboardRequest): Promise<DashboardResponse> {
+/**
+ * Assembles one stable, read-only dashboard response from current persisted
+ * contracts.
+ *
+ * When a credit-status reader is supplied (the production path), the response
+ * reports which indicators are missing because the Copernicus budget is
+ * exhausted. A reader failure degrades to no credit status rather than failing
+ * the whole dashboard.
+ */
+export async function loadDashboard(
+  store: DashboardStore,
+  request: DashboardRequest,
+  creditStatus?: CreditStatusReader,
+): Promise<DashboardResponse> {
   const regionResult = await store.findRegion(request.regionId);
   if (regionResult.error) throw new DashboardDataError(`region lookup failed: ${regionResult.error.message}`);
   if (!regionResult.data) throw new DashboardNotFoundError(`region '${request.regionId}' was not found`);
@@ -167,13 +182,26 @@ export async function loadDashboard(store: DashboardStore, request: DashboardReq
   const latest = newestByFeatureAndProperty(latestRows);
   const histories = historyByFeatureAndProperty(historyRows);
 
+  let credit: CreditStatus | null = null;
+  if (creditStatus) {
+    try {
+      credit = await creditStatus.currentStatus(request.now);
+    } catch {
+      credit = null;
+    }
+  }
+  const exhaustedIndicators = new Set<Phase1PropertyKey>(credit?.exhaustedIndicators ?? []);
+
   const responseFeatures = features.map((feature) => {
     const indicators = PHASE1_PROPERTIES.map((key) => {
       const rowKey = `${feature.id}|${key}`;
       const current = activeKeys.has(key) ? latest.get(rowKey) ?? null : null;
       return {
         ...propertyDetails(key),
-        availability: { status: current ? "available" as const : "unavailable" as const, unavailableReason: null },
+        availability: {
+          status: current ? "available" as const : "unavailable" as const,
+          unavailableReason: exhaustedIndicators.has(key) ? "credit_exhausted" as const : null,
+        },
         latest: current,
         history: histories.get(rowKey) ?? [],
       };
@@ -189,7 +217,23 @@ export async function loadDashboard(store: DashboardStore, request: DashboardReq
     region: { id: region.id },
     source: request.sourceId ? { id: request.sourceId } : null,
     availability,
-    pipeline: { status: "unknown", latestObservationAt, unavailableReason: null, reasonSource: "not_persisted" },
+    pipeline: {
+      status: "unknown",
+      latestObservationAt,
+      unavailableReason: null,
+      reasonSource: "not_persisted",
+      creditExhausted: exhaustedIndicators.size > 0,
+      budget:
+        credit === null
+          ? null
+          : {
+              policyId: credit.policyId,
+              accountingPeriod: credit.accountingPeriod,
+              limitValue: credit.limitValue,
+              committedUnits: credit.committedUnits,
+              usagePercent: credit.usagePercent,
+            },
+    },
     features: responseFeatures,
     alerts: alerts.map(alertDto).filter((alert): alert is AlertDto => alert !== null),
   };

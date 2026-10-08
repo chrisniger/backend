@@ -64,6 +64,27 @@ browser code.
 Scenes are unique by `(region_id, source_id, scene_date)`. Observations are
 unique by `(property_key, feature_id, source_id, phenomenon_time)`.
 
+## Budget-Aware Ingestion (BE-10)
+
+BE-4 now reserves Copernicus budget capacity before its chargeable Statistics
+request. When the configured ceiling is exhausted, BE-4 returns a
+`credit_exhausted` result instead of calling the provider.
+
+- `credit_exhausted` is a distinct scheduled-run status, not a failure. It is
+  **not** classified as a Copernicus outage and emits no failure notification.
+- BE-5 does not run on a `credit_exhausted` run: there is no new observation to
+  evaluate and no alert is fabricated.
+- Already persisted observations are preserved; the affected indicators become
+  stale, and the last successful update is recorded in the credit gap.
+- A new UTC accounting period, or an approved ceiling change, lets the next
+  scheduled run proceed without a redeploy.
+- A missing or inactive budget policy fails closed with a `configuration` error
+  rather than issuing uncapped requests.
+
+The 70% administrator threshold and the user-facing stale-data notice are
+evaluated from persisted accounting. Delivery is log-only: no external channel
+is approved. See `docs/BACKEND_ARCHITECTURE.md` § BE-10.
+
 ## BE-5 Chaining
 
 BE-5 runs only after BE-4 reports usable persisted data. A BE-4 no-data result

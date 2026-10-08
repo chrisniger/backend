@@ -6,6 +6,7 @@
  * database identifier assumptions.
  */
 
+import type { BudgetMeasurementUnit } from "./budget-domain.ts";
 import type { UnusableDataReason } from "./processing.ts";
 
 export const PHASE1_INDICATORS = ["ndti", "ndci", "ndwi"] as const;
@@ -30,9 +31,18 @@ export interface ProviderQualitySignals {
   cloudCoverageLimit?: number;
 }
 
+/** Payload sizes and status of one provider attempt, when the adapter exposes them. */
+export interface ProviderRequestMetrics {
+  requestBytes: number | null;
+  responseBytes: number | null;
+  httpStatus: number | null;
+}
+
 export interface ProviderStatistics {
   response: unknown;
   quality?: ProviderQualitySignals;
+  /** Present when the provider adapter can measure the attempt; absent otherwise. */
+  metrics?: ProviderRequestMetrics;
 }
 
 export interface DomainObservation {
@@ -130,7 +140,38 @@ export interface IngestionFailedResult {
   failure: IngestionFailure;
 }
 
+/** Period accounting recorded with a credit_exhausted gap. */
+export interface IngestionBudgetSnapshot {
+  policyId: string | null;
+  measurementUnit: BudgetMeasurementUnit | null;
+  limitValue: number | null;
+  usedUnits: number | null;
+  accountingPeriod: string | null;
+  resetsAt: string | null;
+}
+
+/**
+ * Budget exhaustion stopped the request before the provider was called.
+ *
+ * This is deliberately its own status, not `failed` and not `no_data`: the
+ * pipeline did not break and the provider did not fail, the allowance was used
+ * up. Existing observations are untouched and none are fabricated for the gap.
+ */
+export interface IngestionCreditExhaustedResult {
+  status: "credit_exhausted";
+  request: IngestionRequest;
+  observations: [];
+  recordsProcessed: 0;
+  reason: "exhausted";
+  /** Phase 1 indicators this skipped request would have refreshed. */
+  affectedIndicators: Phase1Indicator[];
+  budgetSnapshot: IngestionBudgetSnapshot;
+  noDataReason?: undefined;
+  failure?: undefined;
+}
+
 export type IngestionResult =
   | IngestionSuccessResult
   | IngestionNoDataResult
-  | IngestionFailedResult;
+  | IngestionFailedResult
+  | IngestionCreditExhaustedResult;
