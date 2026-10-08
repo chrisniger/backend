@@ -9,13 +9,12 @@
  */
 
 import { createClient } from "npm:@supabase/supabase-js@2";
-import type {
-  BudgetPolicy,
-  BudgetReservation,
-  BudgetReservationOutcome,
-  BudgetUsageRecord,
-  CreditGapRecord,
-  NotificationClaim,
+import {
+  reservationOutcomeFromRpc,
+  type BudgetPolicy,
+  type BudgetUsageRecord,
+  type CreditGapRecord,
+  type NotificationClaim,
 } from "./budget-domain.ts";
 import type { Phase1Indicator } from "./domain.ts";
 import type { LatestObservationLookup } from "./budget-gap.ts";
@@ -72,39 +71,6 @@ function toPolicy(row: Record<string, unknown>): BudgetPolicy | null {
     effectiveFrom: String(row.effective_from),
     notes: row.notes === null || row.notes === undefined ? null : String(row.notes),
   };
-}
-
-function toReservationOutcome(row: Record<string, unknown>): BudgetReservationOutcome {
-  if (row.granted !== true) {
-    const reason = row.denial_reason === "not_configured" ? "not_configured" : "exhausted";
-    return {
-      granted: false,
-      reason,
-      snapshot: {
-        policyId: row.policy_id === null || row.policy_id === undefined ? null : String(row.policy_id),
-        measurementUnit: row.limit_value === null || row.limit_value === undefined ? null : "request_count",
-        limitValue: numberOrNull(row.limit_value),
-        usedUnits: numberOrNull(row.used_units),
-        accountingPeriod:
-          row.accounting_period === null || row.accounting_period === undefined
-            ? null
-            : String(row.accounting_period),
-        resetsAt: row.resets_at === null || row.resets_at === undefined ? null : String(row.resets_at),
-      },
-    };
-  }
-
-  const reservation: BudgetReservation = {
-    reservationId: String(row.reservation_id),
-    policyId: String(row.policy_id),
-    accountingPeriod: String(row.accounting_period),
-    reservedUnits: numberOrNull(row.reserved_units) ?? 0,
-    limitValue: numberOrNull(row.limit_value) ?? 0,
-    usedUnits: numberOrNull(row.used_units) ?? 0,
-    remainingUnits: numberOrNull(row.remaining_units) ?? 0,
-    resetsAt: String(row.resets_at),
-  };
-  return { granted: true, reservation };
 }
 
 /**
@@ -201,7 +167,7 @@ export function createSupabaseBudgetStore(
       if (error) fail("budget reservation", error);
       const row = firstRow(data);
       if (!row) throw new BudgetStoreError("budget reservation returned no row");
-      return toReservationOutcome(row);
+      return reservationOutcomeFromRpc(row, request.units);
     },
 
     async reconcile(requestId: string, disposition: "consume" | "release") {

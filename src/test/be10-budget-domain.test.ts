@@ -15,6 +15,7 @@ import {
   assertValidUsageRecord,
   consumedUnitsFor,
   reservationDisposition,
+  reservationOutcomeFromRpc,
   usagePercent,
   userStaleDataDedupKey,
   utcAccountingPeriod,
@@ -86,6 +87,83 @@ describe("reservation disposition", () => {
     expect(consumedUnitsFor("success", 3)).toBe(3);
     expect(consumedUnitsFor("timeout", 3)).toBe(0);
     expect(consumedUnitsFor("non_2xx", 3)).toBe(0);
+  });
+});
+
+describe("reserve_budget RPC mapping", () => {
+  // PostgREST returns numeric columns as strings, so the mapper must coerce.
+  const grantedRow = {
+    granted: true,
+    denial_reason: null,
+    reservation_id: "reservation-1",
+    policy_id: "policy-1",
+    accounting_period: "2026-10-08",
+    limit_value: "10",
+    used_units: "4",
+    remaining_units: "6",
+    resets_at: "2026-10-09T00:00:00+00:00",
+  };
+
+  it("records the requested units as the reserved amount", () => {
+    // Regression: the RPC does not return a `reserved_units` column, so reading
+    // one recorded zero accounting units for every settled attempt.
+    const outcome = reservationOutcomeFromRpc(grantedRow, 1);
+    expect(outcome.granted).toBe(true);
+    if (!outcome.granted) throw new Error("expected a granted reservation");
+    expect(outcome.reservation.reservedUnits).toBe(1);
+    expect(outcome.reservation.usedUnits).toBe(4);
+    expect(outcome.reservation.limitValue).toBe(10);
+    expect(outcome.reservation.remainingUnits).toBe(6);
+    expect(outcome.reservation.accountingPeriod).toBe("2026-10-08");
+    expect(outcome.reservation.policyId).toBe("policy-1");
+  });
+
+  it("reports an exhausted denial with the period snapshot", () => {
+    const outcome = reservationOutcomeFromRpc(
+      { ...grantedRow, granted: false, denial_reason: "exhausted", reservation_id: null },
+      1,
+    );
+    expect(outcome).toEqual({
+      granted: false,
+      reason: "exhausted",
+      snapshot: {
+        policyId: "policy-1",
+        measurementUnit: "request_count",
+        limitValue: 10,
+        usedUnits: 4,
+        accountingPeriod: "2026-10-08",
+        resetsAt: "2026-10-09T00:00:00+00:00",
+      },
+    });
+  });
+
+  it("reports a not_configured denial with null accounting", () => {
+    const outcome = reservationOutcomeFromRpc(
+      {
+        granted: false,
+        denial_reason: "not_configured",
+        reservation_id: null,
+        policy_id: null,
+        accounting_period: null,
+        limit_value: null,
+        used_units: null,
+        remaining_units: null,
+        resets_at: null,
+      },
+      1,
+    );
+    expect(outcome).toEqual({
+      granted: false,
+      reason: "not_configured",
+      snapshot: {
+        policyId: null,
+        measurementUnit: null,
+        limitValue: null,
+        usedUnits: null,
+        accountingPeriod: null,
+        resetsAt: null,
+      },
+    });
   });
 });
 

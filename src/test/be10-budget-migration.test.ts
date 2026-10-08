@@ -68,7 +68,9 @@ describe("BE-10 migration structure", () => {
 
   it("reconciles only from the reserved state", () => {
     expect(sql).toContain("create or replace function public.reconcile_budget");
-    expect(sql).toContain("where request_id = p_request_id and state = 'reserved'");
+    // The OUT column `state` collides with `budget_reservation.state`, so the
+    // table is aliased and the state predicate is qualified.
+    expect(sql).toContain("where r.request_id = p_request_id and r.state = 'reserved'");
   });
 
   it("has exactly two SECURITY DEFINER functions", () => {

@@ -213,6 +213,61 @@ export function usagePercent(usedUnits: number, limitValue: number): number {
   return (usedUnits / limitValue) * 100;
 }
 
+function rpcNumberOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function rpcStringOrNull(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
+}
+
+/**
+ * Maps one `reserve_budget` RPC row into the domain reservation outcome.
+ *
+ * Kept here, not in the Supabase adapter, so the mapping is runtime-neutral and
+ * unit-testable in Node (the adapter imports Deno's `npm:` specifier). The RPC
+ * returns the period counter (`used_units`) and the ceiling, but not the units
+ * held by this request, so the reserved amount is the amount that was requested
+ * — the value the SQL function inserts. Reading a non-existent `reserved_units`
+ * column here silently recorded zero accounting units.
+ */
+export function reservationOutcomeFromRpc(
+  row: Record<string, unknown>,
+  requestedUnits: number,
+): BudgetReservationOutcome {
+  if (row.granted !== true) {
+    const reason: BudgetDenialReason = row.denial_reason === "not_configured" ? "not_configured" : "exhausted";
+    return {
+      granted: false,
+      reason,
+      snapshot: {
+        policyId: rpcStringOrNull(row.policy_id),
+        measurementUnit: row.limit_value === null || row.limit_value === undefined ? null : "request_count",
+        limitValue: rpcNumberOrNull(row.limit_value),
+        usedUnits: rpcNumberOrNull(row.used_units),
+        accountingPeriod: rpcStringOrNull(row.accounting_period),
+        resetsAt: rpcStringOrNull(row.resets_at),
+      },
+    };
+  }
+
+  return {
+    granted: true,
+    reservation: {
+      reservationId: String(row.reservation_id),
+      policyId: String(row.policy_id),
+      accountingPeriod: String(row.accounting_period),
+      reservedUnits: requestedUnits,
+      limitValue: rpcNumberOrNull(row.limit_value) ?? 0,
+      usedUnits: rpcNumberOrNull(row.used_units) ?? 0,
+      remainingUnits: rpcNumberOrNull(row.remaining_units) ?? 0,
+      resetsAt: String(row.resets_at),
+    },
+  };
+}
+
 /**
  * Whether the admin threshold has been reached.
  *

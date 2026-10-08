@@ -422,9 +422,11 @@ begin
         raise exception 'p_state must be consumed or released';
     end if;
 
-    update public.budget_reservation
+    -- Alias the table: the OUT column `state` (RETURNS TABLE) collides with
+    -- `budget_reservation.state` in the WHERE clause, so it must be qualified.
+    update public.budget_reservation r
     set state = p_state, reconciled_at = p_now
-    where request_id = p_request_id and state = 'reserved'
+    where r.request_id = p_request_id and r.state = 'reserved'
     returning * into v_res;
 
     if not found then

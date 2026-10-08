@@ -20,6 +20,15 @@ import { loadDashboard, parseDashboardRequest } from "../../supabase/functions/d
 import type { AlertRow, DashboardStore, DashboardStoreResult, FeatureRow, ObservationRow } from "../../supabase/functions/dashboard-api/dashboard-store";
 import type { Phase1PropertyKey } from "../../supabase/functions/dashboard-api/domain";
 import { assertApprovedDevTestTarget, isLiveWriteOptedIn } from "./live-project-guard";
+import { createBudgetGuard } from "../../supabase/functions/copernicus-data/budget-guard";
+import type { IngestionProvider } from "../../supabase/functions/copernicus-data/ingestion";
+import { persistCreditExhaustionGaps } from "../../supabase/functions/copernicus-data/budget-gap";
+import {
+  LiveBudgetStore,
+  cleanupBudgetPeriods,
+  createLiveCreditStatusReader,
+  createLiveDashboardStore,
+} from "./be10-live-budget-store";
 
 const PROJECT_REF = "wgbdrverontxeqnaspcn";
 const REGION = "vembanad";
@@ -41,6 +50,8 @@ if (LIVE_OPT_IN && (!serviceRoleKey || !copernicusClientId || !copernicusClientS
   throw new Error("FS-5 live E2E opt-in requires dev/test service-role and Copernicus credentials");
 }
 const LIVE_READY = LIVE_OPT_IN && Boolean(url && serviceRoleKey && copernicusClientId && copernicusClientSecret);
+/** Separate opt-in for the BE-10 budget leg, which needs the BE-10 migration applied. */
+const BUDGET_ENABLED = process.env.FS5_LIVE_BUDGET === "1";
 const OBSERVATION_COLUMNS = "id,property_key,feature_id,source_id,phenomenon_time,value,std_dev,sample_count,valid_fraction,scene:scene_id(scene_date)";
 
 export function dashboardHistoryContainsFixture(
@@ -212,4 +223,92 @@ describe.skipIf(!LIVE_READY)("FS-5 backend E2E chain (blue-sentinel-dev_TEST onl
     expect(dashboard.alerts.some((alert) => alert.observationId === FS5_OBSERVATION_ID && alert.indicator === "chlorophyll")).toBe(true);
     console.info("[FS-5 evidence]", { be4: { recordsProcessed: first.recordsProcessed, rerunAttempts, rerunInserted, noData: noData.status }, be5: { alertsCreated: firstAlert.alertsCreated, alertsAlreadyPresent: repeatAlert.alertsAlreadyPresent }, be6: { indicators: wholeArea?.indicators.map((indicator) => indicator.key), availability: dashboard.availability, historyCounts: wholeArea?.indicators.map((indicator) => indicator.history.length), alertCount: dashboard.alerts.filter((alert) => alert.observationId === FS5_OBSERVATION_ID).length } });
   }, 180_000);
+
+  /**
+   * BE-10 budget leg.
+   *
+   * Uses a mock provider so it isolates the budget/persistence/freshness
+   * behaviour without spending Copernicus credits or writing observations: an
+   * exhausted synthetic period skips the provider and writes no row, the gap is
+   * exposed through BE-6, and a new period resumes ingestion (reporting no_data
+   * for the empty mock response).
+   */
+  it.skipIf(!BUDGET_ENABLED)("skips ingestion when the budget is exhausted and resumes next period", async () => {
+    const budgetStore = new LiveBudgetStore(client);
+    const persistenceAdapter = new SupabasePersistenceAdapter({
+      store: new Fs5PersistenceStore(client),
+      observedPropertyKeys: { ndti: "ndti", ndci: "ndci", ndwi: "ndwi" },
+    });
+
+    const budgetDay = new Date("2030-02-10T02:30:00.000Z");
+    const recoveryDay = new Date("2030-02-11T02:30:00.000Z");
+    const periods = ["2030-02-10", "2030-02-11"];
+
+    const policy = await budgetStore.resolveActivePolicy({ now: budgetDay });
+    if (policy === null) throw new Error("FS-5 budget leg found no active budget policy");
+    await budgetStore.reserve({ requestId: `fs5-live-budget-${Date.now()}`, units: policy.limitValue, now: budgetDay });
+
+    let providerCalls = 0;
+    const mockProvider: IngestionProvider = {
+      async fetchStatistics() {
+        providerCalls += 1;
+        return { response: { data: [] } };
+      },
+    };
+
+    const { count: before } = await client.from("observation").select("id", { count: "exact", head: true }).eq("source_id", SOURCE);
+    const window = {
+      regionKey: REGION,
+      sourceKey: SOURCE,
+      bbox: VEMBANAD_BBOX,
+      fromDate: "2030-02-10",
+      toDate: "2030-02-10",
+      aggregationInterval: "P1D" as const,
+      maxCloudCoverage: 30,
+    };
+
+    const exhausted = await runIngestion(window, mockProvider, persistenceAdapter, createBudgetGuard(budgetStore, { now: () => budgetDay }));
+    expect(exhausted.status).toBe("credit_exhausted");
+    expect(providerCalls).toBe(0);
+
+    const { count: after } = await client.from("observation").select("id", { count: "exact", head: true }).eq("source_id", SOURCE);
+    expect(after).toBe(before);
+
+    if (exhausted.status === "credit_exhausted") {
+      const gaps = await persistCreditExhaustionGaps(
+        budgetStore,
+        { async latestObservedAt() { return null; } },
+        {
+          policyId: policy.id,
+          accountingPeriod: "2030-02-10",
+          regionKey: REGION,
+          sourceKey: SOURCE,
+          indicators: exhausted.affectedIndicators,
+          budgetSnapshot: { ...exhausted.budgetSnapshot },
+          detectedAt: budgetDay.toISOString(),
+        },
+      );
+      expect(gaps).toHaveLength(3);
+    }
+
+    const dashboard = await loadDashboard(
+      createLiveDashboardStore(client),
+      parseDashboardRequest(new URL("https://local.test/functions/v1/dashboard-api?region=vembanad&source=sentinel-2-l2a"), budgetDay.toISOString()),
+      createLiveCreditStatusReader(client),
+    );
+    expect(dashboard.pipeline.creditExhausted).toBe(true);
+
+    const recovered = await runIngestion(
+      { ...window, fromDate: "2030-02-11", toDate: "2030-02-11" },
+      mockProvider,
+      persistenceAdapter,
+      createBudgetGuard(budgetStore, { now: () => recoveryDay }),
+    );
+    expect(providerCalls).toBe(1);
+    expect(recovered.status).toBe("no_data");
+
+    const removed = await cleanupBudgetPeriods(client, periods);
+    expect(removed.reservations).toBeGreaterThan(0);
+    console.info("[FS-5 budget evidence]", { exhausted: providerCalls === 1 ? "reached-provider-once-on-recovery" : "provider-skipped", gaps: 3, recovered: recovered.status, cleaned: removed });
+  }, 120_000);
 });
