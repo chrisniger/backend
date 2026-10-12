@@ -2,10 +2,11 @@
 
 ## Acceptance Basis
 
-This validation record applies to `feature/do-3-scheduled-ingestion`, commit
-`d00de08`, and the backend state containing BE-4, BE-5, BE-6, the FS-5 backend
-flow, and DO-3. Live writes were performed only against
-`blue-sentinel-dev_TEST` (`wgbdrverontxeqnaspcn`). No production target was used.
+This validation record applies to `feature/be-10-credit-budget`, HEAD commit
+`3eebfba`, and the combined backend state containing BE-4, BE-5, BE-6, the FS-5
+backend flow, DO-3 scheduled ingestion, and BE-10 Copernicus credit budget
+management. Live writes were performed only against `blue-sentinel-dev_TEST`
+(`wgbdrverontxeqnaspcn`). No production target was used.
 
 ## Local Validation
 
@@ -14,24 +15,26 @@ Fresh `npm run check` result:
 - ESLint: **passed**.
 - Backend TypeScript (`tsc -p tsconfig.json --noEmit`): **passed**.
 - Edge/Deno TypeScript (`tsc -p tsconfig.edge.json --noEmit`): **passed**.
-- Vitest: **432 passed, 24 skipped, 0 failed** (456 total; 24 test files
-  passed and 3 guarded-live files skipped).
+- Vitest: **501 passed, 30 skipped, 0 failed** (531 total; 35 test files, of
+  which 31 passed and 4 guarded-live files skipped).
 
-The skips in this command are intentional remote-test opt-ins. The local run
-itself does not claim live project validation.
+The 30 skips are intentional remote-test opt-ins: BE-4 live preflight (5), BE-5
+live (16), BE-6 live (2), BE-10 live (5), and the FS-5 live leg (2). The local
+run itself does not claim live project validation.
 
 ## Live Dev/Test Validation
 
-Target was verified as `blue-sentinel-dev_TEST`, project ref
+The target was verified as `blue-sentinel-dev_TEST`, project ref
 `wgbdrverontxeqnaspcn`. URLs and credentials were checked without printing
-values. Opt-ins were confined to the relevant test process.
+values, and opt-ins were confined to the relevant test process.
 
 | Suite | Result | Evidence |
 |---|---|---|
-| BE-4 live | **PASS** | Two core cases passed: real bounded Copernicus ingestion with duplicate retry, and strict-cloud no-data with unchanged observation count. Three optional history/backfill cases were skipped; they were not enabled. |
+| BE-4 live | **PASS** | Two core cases passed: real bounded Copernicus ingestion with duplicate retry, and strict-cloud no-data with an unchanged observation count. Three optional history/backfill cases were skipped; they were not enabled. |
 | BE-5 live | **PASS** | 15 cases passed, including alert persistence/deduplication, baseline/fallback behavior, unavailable states, Phase 2 exclusion, and database constraints. One optional real-January seasonal case was skipped. Seeded scenario rows were cleaned after each case. |
 | BE-6 live | **PASS** | Both read-only integration cases passed for current Vembanad observations, alerts, availability, and request validation. |
-| FS-5 live | **PASS** | All 3 tests passed after changing the fixture timestamp assertion to compare exact instants rather than ISO string spellings. The end-to-end case verified BE-4 duplicate retry/no-data, BE-5 alert creation/deduplication, BE-6 fixture history, and removed its disposable observation and alert. |
+| FS-5 live | **PASS** | 4/4: the end-to-end BE-4 → persisted observations → BE-5 → BE-6 chain (duplicate retry, no-data, alert creation/deduplication, dashboard fixture history, and removal of its disposable observation and alert) plus the BE-10 budget leg. The budget leg holds a synthetic period at the ceiling, confirms the provider is skipped and no observation is written, sees the gap through BE-6 freshness, and confirms ingestion resumes on the next UTC period. Fixture timestamps are compared as exact instants rather than ISO string spellings. |
+| BE-10 live | **PASS** | 5/5, reproduced twice: reserves up to the ceiling and denies the request that would exceed it; a success consumes its reservation and records a usage row; the 70% admin warning and the exhaustion stale-data notice are each claimed once per period; `credit_exhausted` gaps are recorded per affected indicator and surfaced through BE-6 freshness; ingestion resumes on a new UTC period. Synthetic 2030 accounting periods are used, so the live placeholder budget and real observations are unaffected. Reservations, gaps, and notification claims are cleaned after the run; usage rows are append-only by design and retained. |
 
 The scheduled path is also verified from the dev/test database: the active
 `blue-sentinel-do3-ingestion` cron job ran at 02:30 UTC on October 3 and 4,
@@ -40,35 +43,56 @@ HTTP 200 with scheduled, BE-4, and BE-5 statuses all `success`.
 
 Internal-job authentication and overlapping-run safety are verified by local
 regression coverage (`do3-auth-boundary.test.ts`: 25 tests;
-`do3-concurrency.test.ts`: 4 tests). These tests validate shared boundary
-wiring and concurrent idempotency; they are separate from the four live suites.
+`do3-concurrency.test.ts`: 4 tests). These validate shared boundary wiring and
+concurrent idempotency; they are separate from the live suites.
 
 ## BE-10 Validation
 
-BE-10 (Copernicus credit budget management) is validated locally. No live
-database work was performed for BE-10 because its migration is not applied to any
-project.
+BE-10 (Copernicus credit budget management) is validated locally and live
+against the approved dev/test project.
 
 - Fresh `npm run check`: ESLint passed; backend TypeScript passed; Edge/Deno
-  TypeScript passed; Vitest **498 passed, 24 skipped, 0 failed** (34 test files:
-  31 passed, 3 guarded-live files skipped).
-- New BE-10 coverage: budget domain helpers (16), store contract including
-  concurrent reservation (17), guard with BE-4 integration and DO-3 handling (9),
-  credit gaps (4), notifications (7), migration structure (10), and end-to-end
-  exhaustion/recovery (1).
+  TypeScript passed; Vitest **501 passed, 30 skipped, 0 failed** (35 test files:
+  31 passed, 4 guarded-live files skipped).
+- BE-10 coverage: budget domain helpers (19), store contract including
+  concurrent reservation (17), guard with BE-4 integration and DO-3 handling
+  (9), credit gaps (4), notifications (7), migration structure (10),
+  end-to-end exhaustion/recovery (1), and the guarded live dev/test suite (5).
 - The migration is additive. Its structural test asserts the five tables, the
   RLS-with-no-policy posture, the unique keys, exactly two `SECURITY DEFINER`
   functions, the append-only usage trigger, and the seeded conservative
   placeholder; it also asserts no existing table is altered or dropped.
+- Migration `20261008120000_be10_credit_budget.sql` is applied to
+  `blue-sentinel-dev_TEST` **only**. Production remains untouched: no production
+  project ref is pinned in this repository, and the guarded live suites refuse
+  any project other than the approved dev/test ref before constructing a
+  privileged client.
 - An exhausted budget skips the provider call, writes no observation, records one
   `credit_exhausted` gap per affected indicator, and resumes on a new UTC period.
-- Live dev/test validation of BE-10 is **NOT TESTED**: it requires the BE-10
-  migration applied to `blue-sentinel-dev_TEST` and an approved budget policy,
-  which this branch does not apply. The live FS-5 budget leg is not run either;
-  the local end-to-end exhaustion/recovery test stands in for it.
-- External notification delivery is **BLOCKED**: no channel or recipient
-  mechanism is approved, so only the boundary, dedup state and log-only sink are
-  implemented.
+
+**Accounting defects found by live validation and fixed.** Two defects were
+exposed the first time the guard ran against the real tables and were corrected
+before review:
+
+1. `reconcile_budget` failed at runtime with "column reference `state` is
+   ambiguous" — the `RETURNS TABLE` OUT column `state` collided with
+   `budget_reservation.state` in the `WHERE` clause. The table is now aliased and
+   the state predicate qualified, so consume and release settle correctly.
+2. The reserved amount was recorded as zero for every settled attempt because the
+   adapter read a `reserved_units` column that `reserve_budget` never returns (it
+   returns the period counter `used_units`). The mapping now derives the reserved
+   units from the requested amount in runtime-neutral `reservationOutcomeFromRpc`,
+   so the Deno-only adapter's behaviour is covered by Node unit tests.
+
+**5xx accounting.** A definitive non-2XX HTTP response, including a 5xx,
+currently releases its reservation, because the provider documents that only a
+2XX response reduces the balance. Retention applies to attempts with no usable
+response (a timeout or transport error) or an unusable 2XX body. Whether to
+retain ambiguous 5xx responses instead remains an open decision and is not
+implemented.
+
+**Notification delivery** is **BLOCKED**: no channel or recipient mechanism is
+approved, so only the boundary, dedup state, and log-only sink are implemented.
 
 ## DO-3 State
 
@@ -90,11 +114,13 @@ project.
 - Team review: **READY**.
 - Merge to develop: **READY**.
 - Production deployment: **NOT READY**.
-- BE-10 notification delivery: **BLOCKED** on an approved external channel.
-- BE-10 migration: **NOT APPLIED** to any project; dev/test application and live
-  budget validation are pending authorization.
+- BE-10 notification delivery: **BLOCKED** on an approved external channel and
+  recipients.
+- BE-10 migration: **APPLIED** to `blue-sentinel-dev_TEST` only; **NOT APPLIED**
+  to production. Production application and approval remain pending
+  authorization.
 
 Production readiness still requires an approved production target and
 reference-data plan, official Copernicus credentials, production Vault secrets,
 migration/function deployment approval, an approved external notification
-channel, and monitoring/rollback planning.
+channel and recipients, and monitoring/rollback planning.

@@ -4,8 +4,9 @@
 
 This document describes the Blue Sentinel Vembanad Phase 1 backend: Supabase
 Postgres/PostGIS, Supabase Edge Functions, BE-4 satellite ingestion, BE-5
-baseline and alert evaluation, BE-6 dashboard reads, the FS-5 backend flow, and
-DO-3 scheduled ingestion. The authenticated frontend leg of FS-5 is separate.
+baseline and alert evaluation, BE-6 dashboard reads, the FS-5 backend flow,
+DO-3 scheduled ingestion, and BE-10 Copernicus credit budget management. The
+authenticated frontend leg of FS-5 is separate.
 
 ## System Flow
 
@@ -143,7 +144,10 @@ actual credit cost. Usage records keep `provider_reported_cost` nullable with
 **Configuration (AC2).** The ceiling is a row in `public.budget_policy`, not an
 Edge secret, so it changes without a redeploy. The active policy is the newest
 `active` row with `effective_from <= now()`. The migration seeds a conservative
-dev/test placeholder (10 requests/day); the real pilot value is a data change.
+dev/test placeholder (10 requests/day). That placeholder is a development/test
+protection value only: it is **not** an approved production budget and it is
+**not** a statement of actual CDSE credit cost. The real pilot ceiling is a data
+change to the policy row.
 
 **Persistence (AC1).** `public.copernicus_usage` is append-only (a trigger
 rejects update/delete) and records the attempt instant, region/source, polygon
@@ -157,14 +161,20 @@ silently erased.
 active policy row before it reads the committed counter and inserts, so
 overlapping manual BE-4 and scheduled DO-3 runs cannot exceed the ceiling. The
 counter is the sum of `reserved_units` over reservations in `reserved` or
-`consumed` state; `public.reconcile_budget(...)` settles a reservation and only
-transitions from `reserved`.
+`consumed` state. A reservation holds the units requested for that attempt: the
+RPC returns the period counter as `used_units`, so the caller records the
+requested amount as the reserved units rather than reading a non-existent
+`reserved_units` column. `public.reconcile_budget(...)` settles a reservation and
+only transitions from the `reserved` state, so a repeated settle cannot release
+the same capacity twice.
 
 **Accounting.** A 2XX success consumes its reservation. A definitive non-2XX
-response, and a pre-call configuration/authentication failure, release it. A
-timeout, transport error or unusable 2XX response is recorded as uncertain and
-**retains** the reservation, because the provider may have executed a billable
-request.
+HTTP response (including a 5xx) and a pre-call configuration/authentication
+failure release it, because the provider documents that only a 2XX response
+reduces the balance. A timeout, a transport error, or an unusable 2XX response
+is recorded as uncertain and **retains** the reservation: no usable response was
+received, so the provider may still have executed a possibly-billable request
+and the attempt is never silently erased.
 
 **Exhaustion (AC3).** Exhaustion returns a distinct `credit_exhausted` BE-4
 result, writes no observation, and records one `public.copernicus_credit_gap` row
@@ -174,12 +184,19 @@ failure. A new UTC period or a changed ceiling resumes ingestion. A missing or
 inactive policy fails closed with a `configuration` error rather than issuing
 uncapped requests.
 
-**Notifications (AC5).** `public.budget_notification` holds delivery/dedup state
-with a unique `dedup_key`, so a threshold is delivered at most once per period.
-The admin 70% notice and the user-facing stale-data notice are separate. **No
-external channel or recipient mechanism is approved:** the shipped sink is
-log-only and every payload is marked `delivery: "log_only"`. External delivery
-is **BLOCKED** pending an approved channel.
+**Notifications (AC5).** A conservative 70% admin threshold and a user-facing
+stale-data notice are evaluated from persisted accounting. `public.budget_notification`
+holds delivery/dedup state with a unique `dedup_key`, so a threshold is claimed
+at most once per period; the admin notice and the user-facing stale-data notice
+use separate dedup keys. **No external channel or recipient mechanism is
+approved:** the shipped sink is log-only and every payload is marked
+`delivery: "log_only"`. External delivery is **BLOCKED** pending an approved
+channel and recipients.
+
+**Deployment.** Migration `20261008120000_be10_credit_budget.sql` is applied to
+the approved dev/test project (`blue-sentinel-dev_TEST`) only. Production has not
+been modified, and no production project ref is pinned in this repository.
+Applying BE-10 to production requires separate authorization.
 
 ## Security
 

@@ -27,7 +27,9 @@ secret are retrieved by the cron SQL from Supabase Vault.
 
 The DO-3 migration version is `20260929120000`. Its SQL is applied to dev/test,
 and its migration history is reconciled. The active dev/test job has recent
-successful invocations. Production has not been modified or deployed.
+successful invocations. The BE-10 budget migration `20261008120000` is likewise
+applied to the approved dev/test project only. Production has not been modified
+or deployed.
 
 ## Scope
 
@@ -133,13 +135,16 @@ Validated only against `blue-sentinel-dev_TEST`
 - BE-4 live: 2 core tests passed; 3 optional backfill/extension tests skipped.
 - BE-5 live: 15 tests passed; 1 optional seasonal case skipped.
 - BE-6 live: 2 tests passed.
-- FS-5 live: 3 tests passed, including the end-to-end chain and fixture
-  cleanup. Timestamp comparison validates exact instant equivalence across
+- FS-5 live: 4/4, including the end-to-end chain, fixture cleanup, and the BE-10
+  budget leg. Timestamp comparison validates exact instant equivalence across
   Postgres ISO representations.
+- BE-10 live: 5/5, reproduced twice, against the real budget tables, SQL
+  functions, and BE-6 freshness using synthetic 2030 accounting periods.
 - A recent automatic Cron invocation returned HTTP 200; Cron, scheduled-run,
   BE-4, and BE-5 statuses were `success`.
 - Fresh `npm run check`: ESLint and both TypeScript checks passed; Vitest had
-  432 passed, 24 skipped, 0 failed.
+  501 passed, 30 skipped, 0 failed (35 test files: 31 passed, 4 guarded-live
+  files skipped).
 
 No production target was used for this validation.
 

@@ -27,6 +27,7 @@ logs/
 
 # Local Supabase CLI state and temporary files
 .supabase/
+supabase/.temp/
 
 # Live integration evidence: logs, screenshots, captures (attach out-of-band, do not commit)
 evidence/
